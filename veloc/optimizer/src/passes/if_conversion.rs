@@ -31,11 +31,7 @@ impl FunctionPass for IfConversionPass {
         }
         metrics.count("if_conversion.conditions", conditions);
         metrics.count("if_conversion.diamonds", diamonds);
-        if conditions + diamonds == 0 {
-            PassOutcome::Unchanged
-        } else {
-            PassOutcome::Changed
-        }
+        PassOutcome::from(conditions != 0 || diamonds != 0)
     }
 }
 

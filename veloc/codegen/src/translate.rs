@@ -153,11 +153,26 @@ impl<'a> FuncTranslator<'a> {
             self.mfunc.editor().append_param(self.value_map[value]);
         }
         let mentry = self.mfunc.entry_block();
+        let mut positions = veloc_mir::function::InstOrder::default();
+        let mut reusable = hashbrown::HashMap::new();
         for (value, size, align) in func.used_stack_slots() {
-            let slot =
+            // Reuse only a matching frame object with a proven disjoint
+            // interval. Logical pointer definitions remain independent.
+            let interval = veloc_analyzer::stack::local_lifetime(func, value, &mut positions);
+            let prior = interval.and_then(|(block, start, _)| {
+                let &(end, slot) = reusable.get(&(block, size, align))?;
+                positions
+                    .comes_before(func.layout(), end, start)
+                    .then_some(slot)
+            });
+            let slot = prior.unwrap_or_else(|| {
                 self.mfunc
                     .editor()
-                    .alloc_stack_object(veloc_lir::StackObject::Local, size, align);
+                    .alloc_stack_object(veloc_lir::StackObject::Local, size, align)
+            });
+            if let Some((block, _, end)) = interval {
+                reusable.insert((block, size, align), (end, slot));
+            }
             self.mfunc
                 .editor()
                 .at_end(mentry)
@@ -435,31 +450,15 @@ impl<'a> FuncTranslator<'a> {
                     .callind(&results, ptr, &args, info))
             }
 
-            InstView::PtrOffset { ptr, offset } => {
-                let addr = self.value_map[*ptr];
-                let addr_ty = if self.layout.pointer_size == 4 {
-                    veloc_mir::Type::I32
-                } else {
-                    veloc_mir::Type::I64
+            InstView::Lifetime { .. } => return Ok(()),
+            InstView::PtrOffset { ptr, offset: index } | InstView::PtrIndex { ptr, index, .. } => {
+                let imm = match inst_data {
+                    InstView::PtrIndex { imm_id, .. } => *imm_id,
+                    _ => veloc_mir::inst::PtrIndexImm {
+                        scale: 1,
+                        offset: 0,
+                    },
                 };
-                if *offset == 0 {
-                    Ok(self.mfunc.editor().at_end(mblock).copy(result(), addr))
-                } else {
-                    let off_reg = self.mfunc.editor().alloc_vreg(addr_ty);
-                    self.mfunc
-                        .editor()
-                        .at_end(mblock)
-                        .constant(off_reg, *offset as i64);
-
-                    Ok(self
-                        .mfunc
-                        .editor()
-                        .at_end(mblock)
-                        .ptr_add(result(), addr, off_reg))
-                }
-            }
-
-            InstView::PtrIndex { ptr, index, imm_id } => {
                 let base_ptr = self.value_map[*ptr];
                 let idx = self.value_map[*index];
                 let addr_ty = if self.layout.pointer_size == 4 {
@@ -484,7 +483,6 @@ impl<'a> FuncTranslator<'a> {
 
                     normalized
                 };
-                let imm = *imm_id;
 
                 // 1. scale index: idx * scale
                 let scaled_idx = if imm.scale != 1 {

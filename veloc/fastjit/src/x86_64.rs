@@ -618,7 +618,19 @@ fn compile_function<'a>(
                         return Err(unsupported("pointer offset arity"));
                     };
                     emit_one(&mut asm, &LOAD_RAX, slot(ptr)?)?;
-                    emit_one(&mut asm, &PTR_OFFSET, offset)?;
+                    if let Some(delta) = dfg.as_scalar_const(offset)
+                        && let Ok(imm) = i32::try_from(delta.to_bits() as i64)
+                    {
+                        emit_one(&mut asm, &PTR_OFFSET, imm)?;
+                    } else {
+                        let load = if dfg.value_type(offset) == Type::I32 {
+                            &LOAD_ECX
+                        } else {
+                            &LOAD_RCX
+                        };
+                        emit_one(&mut asm, load, slot(offset)?)?;
+                        emit_one(&mut asm, &PTR_INDEX[0], 0)?;
+                    }
                     emit_one(&mut asm, &STORE_RAX, slot(*result)?)?;
                 }
                 InstView::PtrIndex { ptr, index, imm_id } => {
@@ -1191,7 +1203,7 @@ fn compile_function<'a>(
                         emit_edge(&mut asm, case, body, &labels, first_temp)?;
                     }
                 }
-                InstView::Nop {} => {}
+                InstView::Nop {} | InstView::Lifetime { .. } => {}
                 other => return Err(unsupported(format!("instruction {:?}", other.opcode()))),
             }
         }

@@ -60,23 +60,25 @@ fn typed_legalization_contracts_reject_invalid_rules() {
         .unwrap()
         .parse()
         .unwrap();
-    let strip_imports = |text: String| {
-        text.lines()
+    let read = |path: &str| {
+        std::fs::read_to_string(root.join(path))
+            .unwrap()
+            .lines()
             .filter(|line| !line.starts_with("import "))
             .collect::<Vec<_>>()
             .join("\n")
     };
     let header = ["types/defs/types.spec", "defs/type_sets.spec"]
-        .map(|path| strip_imports(std::fs::read_to_string(root.join(path)).unwrap()))
+        .map(read)
         .join("\n");
-    let target = format!(
-        "{header}\n{}",
-        strip_imports(
-            std::fs::read_to_string(root.join("codegen/defs/x86_64/legalize.spec")).unwrap()
-        )
-    );
-    let shared =
-        strip_imports(std::fs::read_to_string(root.join("codegen/defs/legalize.spec")).unwrap());
+    let target = [
+        "codegen/defs/x86_64/legalize.spec",
+        "codegen/defs/legalize64.spec",
+    ]
+    .map(read)
+    .join("\n");
+    let target = format!("{header}\n{target}");
+    let shared = read("codegen/defs/legalize.spec");
     let source = format!("{target}\n{shared}");
     let compile = |source: &str| {
         decisions(
@@ -125,8 +127,7 @@ fn typed_legalization_contracts_reject_invalid_rules() {
     for source in [format!("{target}\n{shared}"), format!("{shared}\n{target}")] {
         assert!(compile(&source).is_ok());
     }
-    let declarations = target.split("select(").next().unwrap();
-    let templates = compile(&format!("{declarations}\n{shared}")).unwrap();
+    let templates = compile(&format!("{header}\n{shared}")).unwrap();
     assert!(!templates.contains("entries[veloc_lir::GenericOpcode::Ctpop as usize]"));
     assert!(!templates.contains("entries[veloc_lir::GenericOpcode::Ctlz as usize]"));
     assert!(output.contains("Update {"));

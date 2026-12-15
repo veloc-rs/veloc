@@ -885,6 +885,7 @@ dependencies = [
  "veloc-collections",
  "veloc-mir",
  "veloc-profile",
+ "veloc-types",
 ]
 
 [[package]]

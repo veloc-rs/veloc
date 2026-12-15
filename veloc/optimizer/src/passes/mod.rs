@@ -10,15 +10,16 @@ pub mod inline;
 pub mod licm;
 pub mod load_cse;
 pub mod loop_memory;
+pub mod mem2reg;
 pub mod memory;
 pub mod params;
 pub mod partial_inline;
 pub mod predicates;
-pub mod promote;
 pub mod rotate;
 pub mod sccp;
 pub mod simplify;
 pub mod simplify_cfg;
+pub mod sroa;
 pub mod strength;
 pub mod threading;
 

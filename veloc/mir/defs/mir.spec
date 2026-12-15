@@ -521,7 +521,20 @@ op FuncAddr(func_id: FuncId) -> Value<Type::PTR> {
     }
 }
 
-op PtrOffset(ptr: Value<Type::PTR>, offset: i32) -> Value<Type::PTR> {
+// Object lifetime boundaries constrain motion but emit no machine code.
+op LifetimeStart(slot: Value<Type::PTR>) -> () {
+    memory = write;
+    mnemonic = "lifetime-start";
+    storage = Lifetime { slot };
+}
+
+op LifetimeEnd(slot: Value<Type::PTR>) -> () {
+    memory = write;
+    mnemonic = "lifetime-end";
+    storage = Lifetime { slot };
+}
+
+op PtrOffset(ptr: Value<Type::PTR>, offset: Value<Type::I32 | Type::I64>) -> Value<Type::PTR> {
     mnemonic = "ptr-offset";
     storage = PtrOffset { ptr, offset };
 }

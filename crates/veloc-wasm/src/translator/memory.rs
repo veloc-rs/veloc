@@ -263,14 +263,7 @@ impl<'a> WasmTranslator<'a> {
         );
         let mem_base = self.get_memory_base(mem_idx);
         let addr_i64 = self.addr_to_i64(addr);
-        let actual_ptr = self.builder.ins().ptr_index(
-            mem_base,
-            addr_i64,
-            veloc::mir::inst::PtrIndexImm {
-                scale: 1,
-                offset: 0,
-            },
-        );
+        let actual_ptr = self.builder.ins().ptr_offset(mem_base, addr_i64);
         // Wasm's alignment annotation is a hint, not an address guarantee.
         let res = self
             .builder
@@ -294,14 +287,7 @@ impl<'a> WasmTranslator<'a> {
         );
         let mem_base = self.get_memory_base(mem_idx);
         let addr_i64 = self.addr_to_i64(addr);
-        let actual_ptr = self.builder.ins().ptr_index(
-            mem_base,
-            addr_i64,
-            veloc::mir::inst::PtrIndexImm {
-                scale: 1,
-                offset: 0,
-            },
-        );
+        let actual_ptr = self.builder.ins().ptr_offset(mem_base, addr_i64);
         // A RISC-V unaligned store may write the accessible prefix before a
         // guard-page fault. Probe its last byte first so a trapping Wasm store
         // cannot modify memory. Keep the probe observable even when its value is unused.
@@ -318,14 +304,7 @@ impl<'a> WasmTranslator<'a> {
                 (actual_ptr, offset)
             } else {
                 let displacement = self.builder.ins().i64const(last as i64);
-                let base = self.builder.ins().ptr_index(
-                    actual_ptr,
-                    displacement,
-                    veloc::mir::inst::PtrIndexImm {
-                        scale: 1,
-                        offset: 0,
-                    },
-                );
+                let base = self.builder.ins().ptr_offset(actual_ptr, displacement);
                 (base, 0)
             };
             self.builder.ins().load(

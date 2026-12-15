@@ -605,7 +605,7 @@ fn validate_runtime_contract(layout: &Layout, source: &str) -> Result<(), Error>
             ],
             Some("Store"),
         ),
-        "PtrOffset" => (&[("ptr", "Value"), ("offset", "i32")], Some("PtrOffset")),
+        "PtrOffset" => (&[("ptr", "Value"), ("offset", "Value")], Some("PtrOffset")),
         "PtrIndex" => (
             &[
                 ("ptr", "Value"),

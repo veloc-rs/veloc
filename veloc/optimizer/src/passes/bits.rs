@@ -172,11 +172,7 @@ impl FunctionPass for BitsPass {
             }
         }
         metrics.count("bits.simplified", changed);
-        if changed == 0 {
-            PassOutcome::Unchanged
-        } else {
-            PassOutcome::Changed
-        }
+        PassOutcome::from(changed != 0)
     }
 }
 

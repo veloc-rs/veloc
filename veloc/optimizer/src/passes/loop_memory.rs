@@ -56,9 +56,7 @@ impl FunctionPass for LoopMemoryPass {
             if flags.is_volatile() {
                 continue;
             }
-            let Some(address) = f.address(ptr, i64::from(offset)) else {
-                continue;
-            };
+            let address = f.address(ptr, i64::from(offset));
             let ty = f.dfg().value_type(value);
             let owner = match f.dfg().value_def(ptr) {
                 ValueDef::Inst(i) => f.layout().inst_block(i),
@@ -88,16 +86,14 @@ impl FunctionPass for LoopMemoryPass {
                         ..
                     } => {
                         last_stored = v;
-                        if f.address(p, i64::from(o)) != Some(address)
-                            || f.dfg().value_type(v) != ty
-                        {
+                        if f.address(p, i64::from(o)) != address || f.dfg().value_type(v) != ty {
                             safe = false;
                             break;
                         }
                     }
                     InstView::Load {
                         ptr: p, offset: o, ..
-                    } if f.address(p, i64::from(o)) == Some(address)
+                    } if f.address(p, i64::from(o)) == address
                         && f.dfg().value_type(f.dfg().first_result(inst).unwrap()) == ty =>
                     {
                         loads += 1
@@ -122,7 +118,7 @@ impl FunctionPass for LoopMemoryPass {
                     value: v,
                     flags,
                 } = view
-                    && f.address(p, i64::from(o)) == Some(address)
+                    && f.address(p, i64::from(o)) == address
                     && f.dfg().value_type(v) == ty
                     && !flags.is_volatile()
                 {
@@ -151,7 +147,7 @@ impl FunctionPass for LoopMemoryPass {
                     InstView::Store { value, .. } => current = value,
                     InstView::Load {
                         ptr: p, offset: o, ..
-                    } if f.address(p, i64::from(o)) == Some(address)
+                    } if f.address(p, i64::from(o)) == address
                         && f.dfg().value_type(f.dfg().first_result(inst).unwrap()) == ty =>
                     {
                         f.edit().replace_results(inst, &[current]);
@@ -162,10 +158,6 @@ impl FunctionPass for LoopMemoryPass {
             }
         }
         metrics.count("loop_memory.forwarded", changed);
-        if changed == 0 {
-            PassOutcome::Unchanged
-        } else {
-            PassOutcome::Changed
-        }
+        PassOutcome::from(changed != 0)
     }
 }

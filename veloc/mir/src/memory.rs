@@ -76,9 +76,7 @@ impl FuncBody {
         let dfg = self.dfg();
         let result = || dfg.first_result(inst).expect("load has one result");
         let access = |ptr, value, offset, flags, mode| Access {
-            address: self
-                .address(ptr, offset)
-                .unwrap_or(Address { base: ptr, offset }),
+            address: self.address(ptr, offset),
             ty: dfg.value_type(value),
             flags,
             mode,
@@ -128,20 +126,39 @@ impl FuncBody {
         })
     }
 
-    /// Combine constant byte offsets from a pointer-typed value into a base and offset.
-    /// Returns `None` if accumulating an offset overflows `i64`.
-    pub fn address(&self, mut ptr: Value, mut offset: i64) -> Option<Address> {
-        let dfg = self.dfg();
-        debug_assert_eq!(dfg.value_type(ptr), Type::PTR);
-        while let Some(InstView::PtrOffset {
-            ptr: base,
-            offset: delta,
-        }) = dfg.value_inst_view(ptr)
+    /// Pointer arithmetic preserves the object even when the offset is unknown.
+    pub fn underlying_object(&self, mut ptr: Value) -> Value {
+        while let Some(
+            InstView::PtrOffset { ptr: base, .. } | InstView::PtrIndex { ptr: base, .. },
+        ) = self.dfg().value_inst_view(ptr)
         {
-            offset = offset.checked_add(i64::from(delta))?;
             ptr = base;
         }
-        Some(Address { base: ptr, offset })
+        ptr
+    }
+
+    /// Fold the constant suffix only. A dynamic pointer is still a usable
+    /// base for comparing two accesses relative to the same SSA definition.
+    pub fn address(&self, mut ptr: Value, mut offset: i64) -> Address {
+        let dfg = self.dfg();
+        debug_assert_eq!(dfg.value_type(ptr), Type::PTR);
+        loop {
+            let (base, index, scale, displacement) = match dfg.value_inst_view(ptr) {
+                Some(InstView::PtrOffset { ptr, offset }) => (ptr, offset, 1, 0),
+                Some(InstView::PtrIndex { ptr, index, imm_id }) => {
+                    (ptr, index, imm_id.scale, imm_id.offset)
+                }
+                _ => break,
+            };
+            let Some(delta) = dfg.as_scalar_const(index) else {
+                break;
+            };
+            offset = offset
+                .wrapping_add((delta.to_bits() as i64).wrapping_mul(i64::from(scale)))
+                .wrapping_add(i64::from(displacement));
+            ptr = base;
+        }
+        Address { base: ptr, offset }
     }
 
     pub fn may_alias(&self, a: Location, b: Location, layout: &DataLayout) -> bool {
@@ -155,7 +172,10 @@ impl FuncBody {
             return a.may_overlap(&b, u32::from(layout.pointer_size) * 8);
         }
         // Valid accesses through distinct stack slots cannot overlap.
-        self.dfg().stack_slot_layout(a.base).is_none()
-            || self.dfg().stack_slot_layout(b.base).is_none()
+        let a = self.underlying_object(a.base);
+        let b = self.underlying_object(b.base);
+        a == b
+            || self.dfg().stack_slot_layout(a).is_none()
+            || self.dfg().stack_slot_layout(b).is_none()
     }
 }

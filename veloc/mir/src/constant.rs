@@ -13,11 +13,18 @@ pub struct ScalarConst {
 impl ScalarConst {
     /// Check that the type is supported and the bit pattern fits exactly.
     pub fn from_bits(ty: Type, bits: u64) -> Option<Self> {
+        let value = Self::from_bits_truncate(ty, bits)?;
+        (value.bits == bits).then_some(value)
+    }
+
+    /// Keep the low bits that fit in the scalar type.
+    pub fn from_bits_truncate(ty: Type, bits: u64) -> Option<Self> {
         let scalar = ty.as_scalar()?;
         let width = ty.element_bits()?;
-        if width > 64 || (width < 64 && bits >> width != 0) {
+        if !(1..=64).contains(&width) {
             return None;
         }
+        let bits = bits & (u64::MAX >> (64 - width));
         Some(Self { ty: scalar, bits })
     }
     pub const fn ty(self) -> Type {
@@ -44,15 +51,7 @@ pub struct Int(ScalarConst);
 impl Int {
     /// Integer arithmetic is modulo the declared width: discard unused high bits.
     pub fn from_bits(ty: Type, bits: u64) -> Option<Self> {
-        if !ty.is_integer() || ty.as_scalar().is_none() {
-            return None;
-        }
-        let width = ty.element_bits()?;
-        if width > 64 {
-            return None;
-        }
-        let bits = bits & (u64::MAX >> (64 - width));
-        ScalarConst::from_bits(ty, bits).map(Self)
+        ScalarConst::from_bits_truncate(ty, bits)?.as_int()
     }
     pub const fn ty(self) -> Type {
         self.0.ty()

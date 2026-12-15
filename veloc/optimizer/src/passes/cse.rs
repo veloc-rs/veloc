@@ -55,10 +55,6 @@ impl FunctionPass for CsePass {
             }
         }
         metrics.count("cse.removed", changed);
-        if changed == 0 {
-            PassOutcome::Unchanged
-        } else {
-            PassOutcome::Changed
-        }
+        PassOutcome::from(changed != 0)
     }
 }

@@ -17,6 +17,16 @@ impl PassOutcome {
     }
 }
 
+impl From<bool> for PassOutcome {
+    fn from(changed: bool) -> Self {
+        if changed {
+            Self::Changed
+        } else {
+            Self::Unchanged
+        }
+    }
+}
+
 /// 作用于单个函数的优化 Pass。
 pub trait FunctionPass {
     fn name(&self) -> &'static str;

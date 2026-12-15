@@ -190,10 +190,6 @@ impl FunctionPass for RotatePass {
             changed += 1;
         }
         metrics.count("rotate.loops", changed);
-        if changed == 0 {
-            PassOutcome::Unchanged
-        } else {
-            PassOutcome::Changed
-        }
+        PassOutcome::from(changed != 0)
     }
 }

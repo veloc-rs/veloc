@@ -283,15 +283,12 @@ impl<'a, 'b> Function<'a, 'b> {
         if subtract {
             index.value = self.builder.ins().ineg(index.value);
         }
-        let value = self.builder.ins().ptr_index(
+        let value = self.builder.ins().element_addr(
             pointer.value,
             index.value,
-            veloc_mir::inst::PtrIndexImm {
-                offset: 0,
-                scale: stride
-                    .try_into()
-                    .map_err(|_| Error::semantic("element too large", 0, 0))?,
-            },
+            stride
+                .try_into()
+                .map_err(|_| Error::semantic("element too large", 0, 0))?,
         );
         Ok(TypedValue {
             value,
@@ -349,7 +346,7 @@ impl<'a, 'b> Function<'a, 'b> {
                 let member = self.types.member(&ty, name)?;
                 Ok(Place {
                     location: Location::Memory(
-                        self.builder.ins().ptr_offset(
+                        self.builder.ins().ptr_offset_imm(
                             ptr,
                             member
                                 .offset

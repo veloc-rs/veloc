@@ -115,7 +115,7 @@ pub(in crate::rules) fn emit_folds(
                             format!("crate::rewrite::Fold::Operand({})", column(*slot))
                         }
                         Recipe::Constant(_, bits) => format!(
-                            "crate::rewrite::Fold::Constant(ScalarConst::from_bits(ty, {bits}u64 & u64::MAX.checked_shr(64u32.checked_sub(ty.element_bits()?)?)?)?)"
+                            "crate::rewrite::Fold::Constant(ScalarConst::from_bits_truncate(ty, {bits}u64)?)"
                         ),
                         _ => unreachable!(),
                     };

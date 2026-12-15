@@ -47,11 +47,7 @@ impl FunctionPass for SimplifyParamsPass {
         let changed = replacements.apply(f, &graph.params);
         metrics.count("params.forwarded", changed);
         metrics.count("params.removed", changed);
-        if changed == 0 {
-            PassOutcome::Unchanged
-        } else {
-            PassOutcome::Changed
-        }
+        PassOutcome::from(changed != 0)
     }
 }
 

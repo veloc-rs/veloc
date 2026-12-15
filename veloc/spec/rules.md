@@ -213,13 +213,13 @@ and operands use the same checked storage mapping as expression construction.
 Control rewrites use the restricted successor operations described below.
 
 ```text
-fn fits_u32(value: i64) -> bool {
-    value = value >= 0 && value <= 0xffffffff;
+fn displacement(inner: u64, outer: u32) -> optional(u32) {
+    value = checked_cast(wrapping_cast(i128(inner) + i128(outer), u64), u32);
 }
+
 rule Load {
     case (PtrOffset(ptr, inner), outer, flags)
-        if fits_u32(i64(inner) + i64(outer))
-        => Load(ptr, wrapping_cast(i64(inner) + i64(outer), u32), flags);
+        => Load(ptr, displacement(constant_bits(inner), outer)?, flags);
 }
 ```
 

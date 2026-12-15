@@ -62,11 +62,7 @@ impl ModulePass for PartialInlinePass {
             }
         }
         metrics.count("partial_inline.calls", changed);
-        if changed == 0 {
-            PassOutcome::Unchanged
-        } else {
-            PassOutcome::Changed
-        }
+        PassOutcome::from(changed != 0)
     }
 }
 

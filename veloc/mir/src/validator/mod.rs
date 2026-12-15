@@ -120,6 +120,12 @@ impl FunctionRef<'_> {
             context,
         )?;
 
+        if let InstView::Lifetime { slot, .. } = data
+            && body.dfg().stack_slot_layout(*slot).is_none()
+        {
+            return Err(self.constraint_error(inst, "lifetime marker requires a stack slot"));
+        }
+
         data.try_visit_successors(|call| self.validate_successor(call, opcode.mnemonic()))
     }
 

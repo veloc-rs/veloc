@@ -32,14 +32,16 @@ and validation, while the translator owns the semantic mapping.
 
 Translation requires valid MIR; validation is a separate, optional stage, not a
 partial per-opcode check inside lowering. Each instruction lowering appends its
-complete LIR sequence in order. Each referenced MIR stack slot reserves a local frame object. Its address is
-materialized at function entry. Value/register identities are allocated up front
-to support forward references and loop edges.
+complete LIR sequence in order. Each referenced MIR slot gets a pointer at
+entry. Private slots with matching size and alignment can share a frame object
+when explicit, non-overlapping lifetimes contain all accesses in one block.
+Escaping slots and unproven intervals keep independent storage. Value/register
+identities are allocated up front to support forward references and loop edges.
 
-Address calculations use the target pointer width (32 or 64 bits). `PtrIndex`
-zero-extends narrower unsigned index bit patterns or truncates wider ones before
-wrapping scale/offset arithmetic. Signed narrow indices must be explicitly
-sign-extended in MIR; the immediate offset is signed.
+Address calculations use the target pointer width (32 or 64 bits). `PtrOffset`
+takes an integer SSA byte displacement. `PtrIndex` also accepts a scale and
+signed immediate. Both zero-extend narrower inputs or truncate wider ones
+before wrapping arithmetic. Sign-extend narrow signed inputs explicitly in MIR.
 
 ## Machine SSA and allocation
 

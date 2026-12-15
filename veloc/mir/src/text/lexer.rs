@@ -200,6 +200,11 @@ impl<'a> Cursor<'a> {
         self.peek(distance).kind
     }
 
+    pub fn peek_text(&mut self, distance: usize) -> &'a str {
+        let span = self.peek(distance).span.clone();
+        &self.source[span]
+    }
+
     pub fn peek_is(&mut self, distance: usize, word: &str) -> bool {
         let token = self.peek(distance);
         let span = token.span.clone();

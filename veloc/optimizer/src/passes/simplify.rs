@@ -6,7 +6,7 @@ use cranelift_entity::SecondaryMap;
 use smallvec::SmallVec;
 use std::collections::VecDeque;
 use veloc_analyzer::AnalysisManager;
-use veloc_mir::{Block, FuncBody, Inst, Value, function::EdgeRef};
+use veloc_mir::{Block, FuncBody, Inst, InstView, Int, Value, function::EdgeRef};
 
 pub struct SimplifyPass;
 
@@ -90,7 +90,28 @@ impl FunctionPass for SimplifyPass {
     }
 }
 
+fn constant_pointer_offset(f: &FuncBody, inst: Inst) -> Option<veloc_mir::memory::Address> {
+    let dfg = f.dfg();
+    let base = match dfg.inst(inst) {
+        InstView::PtrOffset { ptr, .. } => Some(ptr),
+        InstView::PtrIndex { .. } => None,
+        _ => return None,
+    };
+    let result = dfg.first_result(inst)?;
+    let addr = f.address(result, 0);
+    (addr.base != result && Some(addr.base) != base).then_some(addr)
+}
+
 fn fold_instruction(func: &mut FuncBody, inst: Inst, work: &mut Worklist) -> bool {
+    // Canonicalize constant pointer chains even when the address itself
+    // escapes. Do not look through a dynamic offset.
+    if let Some(delta) = constant_pointer_offset(func, inst) {
+        let offset = func.edit().constant(Int::from(delta.offset).into());
+        func.edit()
+            .replace_inst(inst, |w| w.ptr_offset(delta.base, offset));
+        work.changed(func, inst);
+        return true;
+    }
     if let Some(rewrite) = crate::rewrite::find_rewrite(func, inst) {
         rewrite.apply(func, inst);
         work.changed(func, inst);

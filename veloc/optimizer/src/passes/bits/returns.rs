@@ -84,10 +84,6 @@ impl ModulePass for ReturnBitsPass {
             }
         }
         metrics.count("return_bits.simplified", changed);
-        if changed == 0 {
-            PassOutcome::Unchanged
-        } else {
-            PassOutcome::Changed
-        }
+        PassOutcome::from(changed != 0)
     }
 }

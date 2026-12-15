@@ -4,7 +4,7 @@ use crate::{FunctionPass, OptConfig, PassOutcome, Profile};
 use cranelift_entity::SecondaryMap;
 use veloc_analyzer::AnalysisManager;
 use veloc_mir::text::printer::InstPrinter;
-use veloc_mir::{FuncBody, FuncDecls, Inst, Value, ValueDef};
+use veloc_mir::{FuncBody, FuncDecls, Inst, InstView, Value, ValueDef};
 
 const DCE: &str = "dce";
 
@@ -67,11 +67,7 @@ impl FunctionPass for DcePass {
         metrics.count("dce.removed_slots", removed_slots as u64);
         metrics.count("dce.removed_params", removed_params as u64);
         metrics.count("dce.removed_insts", dead.len() as u64);
-        if dead.is_empty() && removed_params == 0 && removed_slots == 0 {
-            PassOutcome::Unchanged
-        } else {
-            PassOutcome::Changed
-        }
+        PassOutcome::from(!dead.is_empty() || removed_params != 0 || removed_slots != 0)
     }
 }
 
@@ -98,7 +94,9 @@ impl Liveness {
             for inst in func.layout().block_insts(block) {
                 // Preserve control flow, observable effects, trapping operations
                 // and ownership transfers according to the IR's erase contract.
-                if !func.dfg().inst(inst).can_erase(decls) {
+                let view = func.dfg().inst(inst);
+                // Lifetime hints should not keep an otherwise dead object alive.
+                if !matches!(view, InstView::Lifetime { .. }) && !view.can_erase(decls) {
                     live.mark_inst(func, inst);
                 }
             }
@@ -111,7 +109,14 @@ impl Liveness {
                         live.mark_value(arg);
                     }
                 }
-                ValueDef::StackSlot { .. } | ValueDef::FunctionParam(_) | ValueDef::Const(_) => {}
+                ValueDef::StackSlot { .. } => {
+                    for site in func.dfg().uses(value) {
+                        if matches!(func.dfg().inst(site.inst()), InstView::Lifetime { .. }) {
+                            live.instructions[site.inst()] = true;
+                        }
+                    }
+                }
+                ValueDef::FunctionParam(_) | ValueDef::Const(_) => {}
             }
         }
         live

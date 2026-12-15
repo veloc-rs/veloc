@@ -1,8 +1,9 @@
 use super::{ControlFrame, WasmTranslator};
+use crate::module::valtype_to_veloc;
 use crate::vm::{TrapCode, VMFuncRef};
 use alloc::vec::Vec;
-use veloc::mir::{IntCC, MemFlags, Type as VelocType};
-use wasmparser::{BinaryReaderError, Operator};
+use veloc::mir::{Inst, IntCC, MemFlags, Type as VelocType, Value};
+use wasmparser::{BinaryReaderError, Operator, ValType};
 
 impl<'a> WasmTranslator<'a> {
     pub(super) fn translate_control(&mut self, op: Operator) -> Result<(), BinaryReaderError> {
@@ -260,19 +261,13 @@ impl<'a> WasmTranslator<'a> {
                 let sig = &self.metadata.signatures[ty_idx as usize];
                 let mut args = Vec::new();
                 for &ty in sig.params.iter().rev() {
-                    let veloc_ty = self.val_type_to_veloc(ty);
+                    let veloc_ty = valtype_to_veloc(ty);
                     args.push(self.pop_typed(veloc_ty));
                 }
                 args.reverse();
                 let results = &sig.results;
-                let multi_ret_slot = if results.len() > 1 {
-                    let slot = self.builder.stack_slot((results.len() * 8) as u32, 8);
-                    args.push(slot);
-                    Some(slot)
-                } else {
-                    None
-                };
-                if (function_index as usize) < self.metadata.num_imported_funcs {
+                let slot = self.add_result_slot(&mut args, results.len());
+                let call_inst = if (function_index as usize) < self.metadata.num_imported_funcs {
                     let entry_offset = self.offsets.function_offset(function_index as u32);
                     let vmptr = self.vmctx.expect("vmctx not set");
                     let func_ptr = self.builder.ins().load(
@@ -289,46 +284,13 @@ impl<'a> WasmTranslator<'a> {
                     );
                     args.insert(0, target_vmctx);
                     let sig_id = self.ir_sig_ids[ty_idx as usize];
-                    let call_inst = self.builder.ins().call_indirect(sig_id, func_ptr, &args);
-                    if let Some(slot) = multi_ret_slot {
-                        for (i, &ty) in results.iter().enumerate() {
-                            let bits = self.builder.ins().load(
-                                slot,
-                                (i * 8) as u32,
-                                MemFlags::new(),
-                                VelocType::I64,
-                            );
-                            let res_val = self.decode_result_bits(bits, self.val_type_to_veloc(ty));
-                            self.stack.push(res_val);
-                        }
-                    } else {
-                        for i in 0..results.len() {
-                            let res_val = self.builder.func().dfg().inst_results(call_inst)[i];
-                            self.stack.push(res_val);
-                        }
-                    }
+                    self.builder.ins().call_indirect(sig_id, func_ptr, &args)
                 } else {
                     args.insert(0, self.vmctx.expect("vmctx not set"));
                     let func_id = self.metadata.functions[function_index as usize].func_id;
-                    let call_inst = self.builder.ins().call(func_id, &args);
-                    if let Some(slot) = multi_ret_slot {
-                        for (i, &ty) in results.iter().enumerate() {
-                            let bits = self.builder.ins().load(
-                                slot,
-                                (i * 8) as u32,
-                                MemFlags::new(),
-                                VelocType::I64,
-                            );
-                            let res_val = self.decode_result_bits(bits, self.val_type_to_veloc(ty));
-                            self.stack.push(res_val);
-                        }
-                    } else {
-                        for i in 0..results.len() {
-                            let res_val = self.builder.func().dfg().inst_results(call_inst)[i];
-                            self.stack.push(res_val);
-                        }
-                    }
-                }
+                    self.builder.ins().call(func_id, &args)
+                };
+                self.push_call_results(call_inst, results, slot);
             }
             Operator::CallIndirect {
                 type_index,
@@ -339,7 +301,7 @@ impl<'a> WasmTranslator<'a> {
                 let index = self.pop_i32();
                 let mut args = Vec::new();
                 for &ty in sig.params.iter().rev() {
-                    let veloc_ty = self.val_type_to_veloc(ty);
+                    let veloc_ty = valtype_to_veloc(ty);
                     args.push(self.pop_typed(veloc_ty));
                 }
                 args.reverse();
@@ -359,14 +321,7 @@ impl<'a> WasmTranslator<'a> {
                 self.trap(TrapCode::TableOutOfBounds);
                 self.builder.switch_to_block(check_null_block);
                 self.terminated = false;
-                let entry_ptr_addr = self.builder.ins().ptr_index(
-                    table_base,
-                    index_i64,
-                    veloc::mir::inst::PtrIndexImm {
-                        scale: 8,
-                        offset: 0,
-                    },
-                );
+                let entry_ptr_addr = self.builder.ins().element_addr(table_base, index_i64, 8);
                 let entry_ptr =
                     self.builder
                         .ins()
@@ -407,46 +362,7 @@ impl<'a> WasmTranslator<'a> {
                 self.trap(TrapCode::IndirectCallBadSig);
                 self.builder.switch_to_block(sig_ok_block);
                 self.terminated = false;
-                let func_ptr = self.builder.ins().load(
-                    entry_ptr,
-                    VMFuncRef::func_ptr_offset(),
-                    MemFlags::new().with_alignment(16),
-                    VelocType::PTR,
-                );
-                let target_vmctx = self.builder.ins().load(
-                    entry_ptr,
-                    VMFuncRef::vmctx_offset(),
-                    MemFlags::new().with_alignment(8),
-                    VelocType::PTR,
-                );
-                args.insert(0, target_vmctx);
-                let results = &sig.results;
-                let sig_id = self.ir_sig_ids[type_index as usize];
-                let multi_ret_slot = if results.len() > 1 {
-                    let slot = self.builder.stack_slot((results.len() * 8) as u32, 8);
-                    args.push(slot);
-                    Some(slot)
-                } else {
-                    None
-                };
-                let call_inst = self.builder.ins().call_indirect(sig_id, func_ptr, &args);
-                if let Some(slot) = multi_ret_slot {
-                    for (i, &ty) in results.iter().enumerate() {
-                        let bits = self.builder.ins().load(
-                            slot,
-                            (i * 8) as u32,
-                            MemFlags::new(),
-                            VelocType::I64,
-                        );
-                        let res_val = self.decode_result_bits(bits, self.val_type_to_veloc(ty));
-                        self.stack.push(res_val);
-                    }
-                } else {
-                    for i in 0..results.len() {
-                        let res_val = self.builder.func().dfg().inst_results(call_inst)[i];
-                        self.stack.push(res_val);
-                    }
-                }
+                self.call_ref(type_index, entry_ptr, args);
             }
             Operator::CallRef { type_index } => {
                 let sig = &self.metadata.signatures[type_index as usize];
@@ -456,46 +372,7 @@ impl<'a> WasmTranslator<'a> {
                     args.push(self.pop());
                 }
                 args.reverse();
-                let func_ptr = self.builder.ins().load(
-                    func_ref,
-                    VMFuncRef::func_ptr_offset(),
-                    MemFlags::new().with_alignment(16),
-                    VelocType::PTR,
-                );
-                let target_vmctx = self.builder.ins().load(
-                    func_ref,
-                    VMFuncRef::vmctx_offset(),
-                    MemFlags::new().with_alignment(8),
-                    VelocType::PTR,
-                );
-                args.insert(0, target_vmctx);
-                let results = &sig.results;
-                let sig_id = self.ir_sig_ids[type_index as usize];
-                let multi_ret_slot = if results.len() > 1 {
-                    let slot = self.builder.stack_slot((results.len() * 8) as u32, 8);
-                    args.push(slot);
-                    Some(slot)
-                } else {
-                    None
-                };
-                let call_inst = self.builder.ins().call_indirect(sig_id, func_ptr, &args);
-                if let Some(slot) = multi_ret_slot {
-                    for (i, &ty) in results.iter().enumerate() {
-                        let bits = self.builder.ins().load(
-                            slot,
-                            (i * 8) as u32,
-                            MemFlags::new(),
-                            VelocType::I64,
-                        );
-                        let res_val = self.decode_result_bits(bits, self.val_type_to_veloc(ty));
-                        self.stack.push(res_val);
-                    }
-                } else {
-                    for i in 0..results.len() {
-                        let res_val = self.builder.func().dfg().inst_results(call_inst)[i];
-                        self.stack.push(res_val);
-                    }
-                }
+                self.call_ref(type_index, func_ref, args);
             }
             Operator::BrTable { targets } => {
                 let index = self.pop_i32();
@@ -548,5 +425,51 @@ impl<'a> WasmTranslator<'a> {
             _ => { /* Handled by router */ }
         }
         Ok(())
+    }
+
+    fn call_ref(&mut self, type_index: u32, func_ref: Value, mut args: Vec<Value>) {
+        let func_ptr = self.builder.ins().load(
+            func_ref,
+            VMFuncRef::func_ptr_offset(),
+            MemFlags::new().with_alignment(16),
+            VelocType::PTR,
+        );
+        let target_vmctx = self.builder.ins().load(
+            func_ref,
+            VMFuncRef::vmctx_offset(),
+            MemFlags::new().with_alignment(8),
+            VelocType::PTR,
+        );
+        args.insert(0, target_vmctx);
+        let results = &self.metadata.signatures[type_index as usize].results;
+        let sig_id = self.ir_sig_ids[type_index as usize];
+        let slot = self.add_result_slot(&mut args, results.len());
+        let call_inst = self.builder.ins().call_indirect(sig_id, func_ptr, &args);
+        self.push_call_results(call_inst, results, slot);
+    }
+
+    fn add_result_slot(&mut self, args: &mut Vec<Value>, count: usize) -> Option<Value> {
+        if count <= 1 {
+            return None;
+        }
+        let slot = self.builder.stack_slot((count * 8) as u32, 8);
+        args.push(slot);
+        Some(slot)
+    }
+
+    fn push_call_results(&mut self, call: Inst, results: &[ValType], slot: Option<Value>) {
+        if let Some(slot) = slot {
+            for (i, &ty) in results.iter().enumerate() {
+                let bits =
+                    self.builder
+                        .ins()
+                        .load(slot, (i * 8) as u32, MemFlags::new(), VelocType::I64);
+                let value = self.decode_result_bits(bits, valtype_to_veloc(ty));
+                self.stack.push(value);
+            }
+        } else {
+            self.stack
+                .extend_from_slice(&self.builder.func().dfg().inst_results(call)[..results.len()]);
+        }
     }
 }

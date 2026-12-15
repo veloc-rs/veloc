@@ -473,11 +473,7 @@ impl ModulePass for AffinePass {
             synthesize(module, transform, layout.little_endian);
         }
         metrics.count("affine.functions", changed as u64);
-        if changed == 0 {
-            PassOutcome::Unchanged
-        } else {
-            PassOutcome::Changed
-        }
+        PassOutcome::from(changed != 0)
     }
 }
 
@@ -587,14 +583,7 @@ fn synthesize(module: &mut Module, t: Transform, little_endian: bool) {
     for (global, fields, ty) in tables {
         let index = pack(&mut cursor, &params, &fields);
         let base = cursor.global_addr(global);
-        let address = cursor.ptr_index(
-            base,
-            index,
-            veloc_mir::inst::PtrIndexImm {
-                offset: 0,
-                scale: (width(ty).unwrap() / 8) as u32,
-            },
-        );
+        let address = cursor.element_addr(base, index, (width(ty).unwrap() / 8) as u32);
         let part = cursor.load(address, 0, MemFlags::new(), ty);
         let part = if ty == Type::I64 {
             part

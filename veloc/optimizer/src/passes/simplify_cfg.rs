@@ -31,11 +31,7 @@ impl FunctionPass for SimplifyCfgPass {
             }
             changed = true;
         }
-        if changed {
-            PassOutcome::Changed
-        } else {
-            PassOutcome::Unchanged
-        }
+        PassOutcome::from(changed)
     }
 }
 

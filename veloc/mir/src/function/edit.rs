@@ -289,7 +289,8 @@ impl<'a> FuncEditor<'a> {
         self.body.dfg.remap_functions(map);
     }
 
-    pub(crate) fn edit_successors(&mut self, inst: Inst, edit: impl FnMut(&mut SuccessorData)) {
+    /// Edit every successor occurrence of a placed instruction, keeping the CFG in sync.
+    pub fn edit_successors(&mut self, inst: Inst, edit: impl FnMut(&mut SuccessorData)) {
         let block = self
             .body
             .layout

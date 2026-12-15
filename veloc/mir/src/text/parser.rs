@@ -5,8 +5,8 @@
 
 use super::lexer::{Cursor, Kind, Location};
 use crate::{
-    Block, CallConv, FuncBody, FuncEffects, FuncId, Linkage, MemFlags, MemoryEffect,
-    Module, Opcode, Region, Result, SigId, Signature, SuccessorData, Type, Value,
+    Block, CallConv, FuncBody, FuncEffects, FuncId, Linkage, MemFlags, MemoryEffect, Module,
+    Opcode, Region, Result, SigId, Signature, SuccessorData, Type, Value,
 };
 use alloc::boxed::Box;
 use alloc::{
@@ -525,7 +525,20 @@ impl OperandParser<'_> {
             return Ok(());
         }
         let (opcode, flags) = parse_instruction_header(input)?;
-        let inst = self.parse(opcode, flags, input, results.first().map(|(_, ty)| *ty))?;
+        // Older MIR spelled the signed byte displacement as a bare immediate.
+        let inst = if opcode == Opcode::PtrOffset
+            && flags.is_none()
+            && input.peek_kind(1) == Kind::Comma
+            && let Ok(delta) = input.peek_text(2).parse::<i64>()
+        {
+            let ptr = self.value(input)?;
+            input.expect(Kind::Comma)?;
+            input.advance();
+            let offset = self.func.edit().constant(crate::Int::from(delta).into());
+            self.func.edit().create_inst(|w| w.ptr_offset(ptr, offset))
+        } else {
+            self.parse(opcode, flags, input, results.first().map(|(_, ty)| *ty))?
+        };
         self.func.edit().finish_parsed_inst(block, inst, &results);
         Ok(())
     }
@@ -1234,16 +1247,12 @@ block0():
         with_parser(|cx| {
             for text in ["later()", "later() : () ->"] {
                 let mut input = Cursor::new(text);
-                assert!(
-                    cx.parse(Opcode::Call, MemFlags::empty(), false, &mut input, None)
-                        .is_err()
-                );
+                assert!(cx.parse(Opcode::Call, None, &mut input, None).is_err());
                 assert!(cx.module.decls.is_empty());
                 assert!(cx.functions.entries.is_empty());
             }
             let mut input = Cursor::new("later() : () -> i32");
-            cx.parse(Opcode::Call, MemFlags::empty(), false, &mut input, None)
-                .unwrap();
+            cx.parse(Opcode::Call, None, &mut input, None).unwrap();
             assert!(cx.module.decls.is_empty());
             let function = &cx.functions.entries[FuncId(0)];
             assert_eq!(

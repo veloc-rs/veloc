@@ -348,6 +348,29 @@ impl<'a> SsaBuilder<'a> {
 }
 
 impl<'ctx, 'body> InstCursor<'ctx, 'body> {
+    /// Signed byte displacement, represented by an ordinary SSA literal.
+    pub fn ptr_offset_imm(&mut self, ptr: Value, offset: i64) -> Value {
+        let offset = self.i64const(offset);
+        self.ptr_offset(ptr, offset)
+    }
+
+    /// Express an unsigned element index using ordinary integer SSA. Widen
+    /// before multiplication so a 32-bit index can address more than 4 GiB.
+    pub fn element_addr(&mut self, ptr: Value, index: Value, stride: u32) -> Value {
+        let offset = if stride == 1 && matches!(self.value_type(index), Type::I32 | Type::I64) {
+            index
+        } else {
+            let wide = if self.value_type(index) == Type::I64 {
+                index
+            } else {
+                self.extendu(index, Type::I64)
+            };
+            let scale = self.i64const(i64::from(stride));
+            self.imul(wide, scale)
+        };
+        self.ptr_offset(ptr, offset)
+    }
+
     pub fn i32const(&mut self, val: i32) -> Value {
         self.iconst(val.into())
     }

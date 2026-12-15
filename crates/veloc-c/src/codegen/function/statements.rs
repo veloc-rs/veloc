@@ -87,7 +87,7 @@ impl Function<'_, '_> {
                 };
                 let size = self.types.layout(element)?.0;
                 for index in 0..*count {
-                    let at = self.builder.ins().ptr_offset(
+                    let at = self.builder.ins().ptr_offset_imm(
                         ptr,
                         (index * size)
                             .try_into()
@@ -138,7 +138,7 @@ impl Function<'_, '_> {
                     return fail("record storage missing");
                 };
                 for (index, field) in fields.iter().enumerate() {
-                    let at = self.builder.ins().ptr_offset(ptr, field.offset as i32);
+                    let at = self.builder.ins().ptr_offset_imm(ptr, field.offset as i64);
                     let target = Place {
                         location: Location::Memory(at),
                         ty: field.ty.clone(),

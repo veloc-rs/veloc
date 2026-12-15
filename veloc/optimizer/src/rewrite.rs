@@ -122,11 +122,8 @@ pub use local::{can_fold, fold};
 /// neither equality nor inequality, in direct reductions, guards or queries.
 pub(crate) fn matches_constant(value: Option<ScalarConst>, bits: u64, equal: bool) -> bool {
     value.is_some_and(|c| {
-        c.ty()
-            .element_bits()
-            .and_then(|n| 64u32.checked_sub(n))
-            .and_then(|shift| u64::MAX.checked_shr(shift))
-            .is_some_and(|mask| (c.to_bits() == (bits & mask)) == equal)
+        ScalarConst::from_bits_truncate(c.ty(), bits)
+            .is_some_and(|expected| (c == expected) == equal)
     })
 }
 
@@ -221,8 +218,7 @@ impl PlanBuilder {
         }
     }
     pub fn constant(&mut self, ty: Type, bits: u64) -> Option<Input> {
-        let mask = u64::MAX.checked_shr(64u32.checked_sub(ty.element_bits()?)?)?;
-        let c = ScalarConst::from_bits(ty, bits & mask)?;
+        let c = ScalarConst::from_bits_truncate(ty, bits)?;
         let result = Input::Step(self.steps.len());
         self.steps.push(Step::Constant(c));
         Some(result)

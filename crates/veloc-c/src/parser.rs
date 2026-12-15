@@ -717,27 +717,9 @@ impl<'a> Parser<'a> {
             return Ok(BlockItem::Declaration(decl));
         }
         match self.peek_kind() {
-            Some(TokenKind::Int)
-            | Some(TokenKind::BoolKw)
-            | Some(TokenKind::CharKw)
-            | Some(TokenKind::Void)
-            | Some(TokenKind::FloatKw)
-            | Some(TokenKind::Double)
-            | Some(TokenKind::Struct)
-            | Some(TokenKind::Union)
-            | Some(TokenKind::Enum)
-            | Some(TokenKind::Typedef)
-            | Some(TokenKind::Extern)
-            | Some(TokenKind::Static)
-            | Some(TokenKind::Auto)
-            | Some(TokenKind::Register)
-            | Some(TokenKind::Const)
-            | Some(TokenKind::Volatile)
-            | Some(TokenKind::Inline)
-            | Some(TokenKind::Long)
-            | Some(TokenKind::Short)
-            | Some(TokenKind::Signed)
-            | Some(TokenKind::Unsigned) => Ok(BlockItem::Declaration(self.parse_declaration()?)),
+            Some(TokenKind::Auto | TokenKind::Register | TokenKind::Inline) => {
+                Ok(BlockItem::Declaration(self.parse_declaration()?))
+            }
             _ => Ok(BlockItem::Statement(self.parse_statement()?)),
         }
     }
@@ -745,11 +727,6 @@ impl<'a> Parser<'a> {
     /// Parse statement
     fn parse_statement(&mut self) -> Result<Statement> {
         match self.peek_kind() {
-            Some(TokenKind::Identifier) => {
-                // Check if it's a label
-                // This is simplified; in reality, we need to look ahead
-                self.parse_expression_statement()
-            }
             Some(TokenKind::Case) | Some(TokenKind::Default) => self.parse_labeled_statement(),
             Some(TokenKind::LBrace) => Ok(Statement::Compound(self.parse_compound_statement()?)),
             Some(TokenKind::If) | Some(TokenKind::Switch) => self.parse_selection_statement(),

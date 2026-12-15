@@ -126,10 +126,6 @@ impl FunctionPass for LicmPass {
             }
         }
         metrics.count("licm.hoisted", changed);
-        if changed == 0 {
-            PassOutcome::Unchanged
-        } else {
-            PassOutcome::Changed
-        }
+        PassOutcome::from(changed != 0)
     }
 }

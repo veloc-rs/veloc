@@ -551,7 +551,7 @@ fn generate_init_expr(
             }
             GlobalInit::RefFunc(idx) => {
                 let offset = offsets.function_offset(*idx);
-                stack.push(ins.ptr_offset(vmctx, offset as i32))
+                stack.push(ins.ptr_offset_imm(vmctx, offset as i64))
             }
             GlobalInit::GlobalGet(idx) => {
                 let (is_imported, offset) = offsets.global_access_info(*idx);

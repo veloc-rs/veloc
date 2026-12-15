@@ -288,6 +288,7 @@ fn can_fuse_operand(func: &FuncBody, user_inst: Inst, val: Value) -> bool {
     let constant = func.dfg().as_scalar_const(val);
 
     match idata {
+        InstView::PtrOffset { offset, .. } => val == *offset && constant.is_some(),
         InstView::Binary { opcode, args, .. } => {
             if args[0] == args[1] {
                 return false;
@@ -1470,7 +1471,25 @@ impl<'a> Compiler<'a> {
                 let ptr_reg = self.mapper.reg(*ptr);
                 let res = self.func.dfg().first_result(inst).unwrap();
                 let dst = self.mapper.reg(res);
-                emit_auto::I64AddImm(&mut self.code, dst, ptr_reg, *offset as u64);
+                if let Some(delta) = dfg.as_scalar_const(*offset) {
+                    emit_auto::I64AddImm(&mut self.code, dst, ptr_reg, delta.to_bits());
+                } else {
+                    let mut delta = self.mapper.reg(*offset);
+                    if dfg.value_type(*offset) == Type::I32 {
+                        let wide = self.mapper.move_temp();
+                        emit::ExtendU(
+                            &mut self.code,
+                            wide,
+                            delta,
+                            TypePair {
+                                from: Type::I32,
+                                to: Type::I64,
+                            },
+                        );
+                        delta = wide;
+                    }
+                    emit::I64Add(&mut self.code, dst, ptr_reg, delta);
+                }
             }
             InstView::Unreachable => {
                 emit::Unreachable(&mut self.code);
@@ -1483,7 +1502,7 @@ impl<'a> Compiler<'a> {
                 let dst = self.mapper.reg(res);
                 emit::Select(&mut self.code, dst, cond_reg, then_reg, else_reg);
             }
-            InstView::Nop => {}
+            InstView::Nop | InstView::Lifetime { .. } => {}
             _ => return None,
         }
         Some(())

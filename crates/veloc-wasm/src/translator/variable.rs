@@ -1,4 +1,5 @@
 use super::WasmTranslator;
+use crate::module::valtype_to_veloc;
 use veloc::mir::{MemFlags, Value};
 use wasmparser::{BinaryReaderError, Operator};
 
@@ -24,7 +25,7 @@ impl<'a> WasmTranslator<'a> {
             }
             Operator::GlobalGet { global_index } => {
                 let ty = self.metadata.globals[global_index as usize].ty;
-                let veloc_ty = self.val_type_to_veloc(ty);
+                let veloc_ty = valtype_to_veloc(ty);
                 let global_val_ptr = self.get_global_ptr(global_index);
                 let val = self
                     .builder
@@ -34,7 +35,7 @@ impl<'a> WasmTranslator<'a> {
             }
             Operator::GlobalSet { global_index } => {
                 let ty = self.metadata.globals[global_index as usize].ty;
-                let veloc_ty = self.val_type_to_veloc(ty);
+                let veloc_ty = valtype_to_veloc(ty);
                 let val = self.pop_typed(veloc_ty);
                 let global_val_ptr = self.get_global_ptr(global_index);
                 self.builder
@@ -56,7 +57,7 @@ impl<'a> WasmTranslator<'a> {
                 // 本地 global：计算 vmctx + offset
                 let vmctx = self.vmctx.expect("vmctx not set");
                 let (_, offset) = self.offsets.global_access_info(index);
-                self.builder.ins().ptr_offset(vmctx, offset as i32)
+                self.builder.ins().ptr_offset_imm(vmctx, offset as i64)
             }
         }
     }

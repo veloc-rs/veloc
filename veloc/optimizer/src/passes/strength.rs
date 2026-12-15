@@ -155,11 +155,7 @@ impl FunctionPass for StrengthPass {
             }
         }
         metrics.count("strength.recurrences", changed);
-        if changed == 0 {
-            PassOutcome::Unchanged
-        } else {
-            PassOutcome::Changed
-        }
+        PassOutcome::from(changed != 0)
     }
 }
 fn available(

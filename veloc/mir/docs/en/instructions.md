@@ -146,7 +146,7 @@ the same byte. Within a region, disjoint address ranges can still rule out alias
 
 **Constraints:**
 - `ptr` must be of `Ptr` type
-- `ty` must be one of: `I8`, `I16`, `I32`, `I64`, `F32`, `F64`
+- The result type must have a supported target storage layout
 - Load address must be within valid memory range
 
 ---
@@ -160,7 +160,7 @@ the same byte. Within a region, disjoint address ranges can still rule out alias
 
 **Constraints:**
 - `ptr` must be of `Ptr` type
-- Type of `value` must be one of: `I8`, `I16`, `I32`, `I64`, `F32`, `F64`
+- The type of `value` must have a supported target storage layout
 - Store address must be within valid writable memory range
 
 ---
@@ -174,6 +174,16 @@ its own object for each declaration. MIR producers must ensure every executed
 memory access through a slot pointer stays entirely within that slot. Computing
 a one-past-the-end pointer is permitted. A frontend whose language requires an
 out-of-bounds trap must implement that behavior for dynamic indices.
+
+Slots have no element type. The type of each load or store determines its
+representation. Reading an `f32` store as `i32` preserves the bits, including
+negative zero and NaN payloads. Partial overlaps follow target byte order.
+The optimizer partitions accesses by byte range and treats disjoint ranges independently.
+
+Optional `lifetime-start buf` and `lifetime-end buf` markers refer to a directly
+declared slot. Each lifetime starts with uninitialized contents. A program
+cannot rely on contents from an earlier lifetime. Markers emit no instructions.
+Unmarked objects live for the entire invocation.
 
 ```text
 local function example() -> i32
@@ -441,15 +451,24 @@ convention uses a suffix such as `(i64) -> i64 cc=system_v` or
 ---
 
 #### `PtrOffset`
-| Attribute | Description |
-|-----------|-------------|
-| **Operands** | `ptr: Value`, `offset: i32` |
-| **Return Type** | `Ptr` |
-| **Description** | Pointer offset (in bytes): `ptr + offset` |
 
-**Constraints:**
-- `ptr` must be of `Ptr` type
-- `offset` is in bytes and can be negative
+`ptr-offset` adds a byte displacement to a pointer without accessing memory.
+The result retains the original object identity. The displacement is an
+`i32` or `i64` SSA value. Zero-extend or truncate it to pointer width before
+modular addition. Sign-extend narrow signed offsets explicitly. Legacy bare
+decimal displacements parse as signed `i64` literals.
+
+```text
+offset: i64 = imul index, i64(4)
+p: ptr = ptr-offset buf, offset
+q: ptr = ptr-offset p, i64(-4)
+x: i32 = load q, offset=8
+```
+
+Use `InstCursor::ptr_offset` for SSA values and `ptr_offset_imm` for constants.
+`element_addr` builds integer arithmetic and a `ptr-offset` from an index and
+stride. The optimizer folds static displacements into the `u32` offset field
+of a load or store when representable.
 
 ---
 
@@ -491,7 +510,8 @@ The following instructions must be the last instruction in a basic block:
 
 ### `has_side_effects` - Side Effects
 Instructions with side effects (cannot be arbitrarily deleted or reordered):
-- `Store`, `StackStore` - Modify memory
+- `Store` - Modifies memory
+- `LifetimeStart`, `LifetimeEnd` - Constrain memory motion
 - `Call`, `CallIndirect`, `CallIntrinsic` - May produce arbitrary side effects
 - `Return` - Control flow transfer
 - `Jump`, `Br`, `BrTable` - Control flow transfer

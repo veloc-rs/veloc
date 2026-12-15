@@ -49,18 +49,14 @@ impl FunctionPass for ExpressionPass {
         config: &OptConfig,
         metrics: &Profile,
     ) -> PassOutcome {
-        if run_with_analyses(
+        PassOutcome::from(run_with_analyses(
             am,
             self.budget,
             &GenericCost,
             Some(config.data_layout),
             config.is_debug_enabled("simplify"),
             metrics,
-        ) {
-            PassOutcome::Changed
-        } else {
-            PassOutcome::Unchanged
-        }
+        ))
     }
 }
 

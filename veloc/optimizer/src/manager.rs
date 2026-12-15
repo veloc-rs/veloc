@@ -66,7 +66,8 @@ impl PassManager {
         pm.add_function_pass(crate::SimplifyPass);
         pm.add_function_pass(crate::passes::simplify_cfg::SimplifyCfgPass);
         pm.add_function_pass(crate::passes::MemoryPass);
-        pm.add_function_pass(crate::passes::promote::PromotePass);
+        pm.add_function_pass(crate::passes::sroa::SroaPass);
+        pm.add_function_pass(crate::passes::mem2reg::Mem2RegPass);
         pm.add_function_pass(crate::passes::sccp::SccpPass);
         pm.add_function_pass(crate::passes::params::SimplifyParamsPass);
         // Expose boolean expressions before spending the equality-search budget.

@@ -1,8 +1,8 @@
-use crate::module::{RuntimeFunctions, WasmMetadata};
+use crate::module::{RuntimeFunctions, WasmMetadata, valtype_to_veloc};
 use crate::vm::VMOffsets;
 use alloc::vec::Vec;
 use veloc::mir::{Block, MemFlags, SigId, SsaBuilder, Type as VelocType, Value, Variable};
-use wasmparser::{BinaryReaderError, Operator, ValType};
+use wasmparser::{BinaryReaderError, Operator};
 
 mod control;
 mod memory;
@@ -155,7 +155,7 @@ impl<'a> WasmTranslator<'a> {
         let mut local_idx = num_params;
         for _ in 0..locals_reader.get_count() {
             let (count, ty) = locals_reader.read()?;
-            let ty = self.val_type_to_veloc(ty);
+            let ty = valtype_to_veloc(ty);
             for _ in 0..count {
                 let var = self.new_var(ty);
                 self.locals.push((var, ty));
@@ -311,7 +311,7 @@ impl<'a> WasmTranslator<'a> {
                 let ptr_addr = self
                     .builder
                     .ins()
-                    .ptr_offset(vmctx, self.offsets.function_offset(function_index) as i32);
+                    .ptr_offset_imm(vmctx, self.offsets.function_offset(function_index) as i64);
                 self.stack.push(ptr_addr);
             }
             Operator::RefIsNull => {
@@ -493,36 +493,17 @@ impl<'a> WasmTranslator<'a> {
         }
     }
 
-    fn val_type_to_veloc(&self, ty: ValType) -> VelocType {
-        match ty {
-            ValType::I32 => VelocType::I32,
-            ValType::I64 => VelocType::I64,
-            ValType::F32 => VelocType::F32,
-            ValType::F64 => VelocType::F64,
-            ValType::Ref(_) => VelocType::PTR,
-            _ => VelocType::I64,
-        }
-    }
-
     fn block_params_results(
         &self,
         blockty: wasmparser::BlockType,
     ) -> (Vec<VelocType>, Vec<VelocType>) {
         match blockty {
             wasmparser::BlockType::Empty => (vec![], vec![]),
-            wasmparser::BlockType::Type(ty) => (vec![], vec![self.val_type_to_veloc(ty)]),
+            wasmparser::BlockType::Type(ty) => (vec![], vec![valtype_to_veloc(ty)]),
             wasmparser::BlockType::FuncType(idx) => {
                 let sig = &self.metadata.signatures[idx as usize];
-                let params = sig
-                    .params
-                    .iter()
-                    .map(|&t| self.val_type_to_veloc(t))
-                    .collect();
-                let results = sig
-                    .results
-                    .iter()
-                    .map(|&t| self.val_type_to_veloc(t))
-                    .collect();
+                let params = sig.params.iter().copied().map(valtype_to_veloc).collect();
+                let results = sig.results.iter().copied().map(valtype_to_veloc).collect();
                 (params, results)
             }
         }

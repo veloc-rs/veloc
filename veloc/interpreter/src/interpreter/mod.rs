@@ -167,13 +167,6 @@ macro_rules! define_handlers {
                             *reg!($$d) = $$v
                         };
                     }
-                    macro_rules! dispatch_next {
-                        ($$next:expr, $$values:expr) => {{
-                            let opcode = (*$$next).opcode();
-                            let handler = (*$handlers).get(opcode);
-                            become handler($context_ptr, $$next, $$values, $handlers)
-                        }};
-                    }
                     let header = *$ip;
                     let mut $next_ip = $ip.add(crate::bytecode::Opcode::$name.words());
                     debug_assert_eq!(header.opcode(), crate::bytecode::Opcode::$name);
@@ -181,7 +174,9 @@ macro_rules! define_handlers {
                         decode::$name($ip);
 
                     $body
-                    dispatch_next!($next_ip, $values_ptr);
+                    let opcode = (*$next_ip).opcode();
+                    let handler = (*$handlers).get(opcode);
+                    become handler($context_ptr, $next_ip, $values_ptr, $handlers)
                 }
             }
             }

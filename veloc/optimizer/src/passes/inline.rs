@@ -77,11 +77,7 @@ impl ModulePass for DevirtualizePass {
             }
         }
         metrics.count("devirtualize.calls", changed);
-        if changed == 0 {
-            PassOutcome::Unchanged
-        } else {
-            PassOutcome::Changed
-        }
+        PassOutcome::from(changed != 0)
     }
 }
 
@@ -221,11 +217,7 @@ impl ModulePass for InlinePass {
             }
         }
         metrics.count("inline.calls", changed);
-        if changed == 0 {
-            PassOutcome::Unchanged
-        } else {
-            PassOutcome::Changed
-        }
+        PassOutcome::from(changed != 0)
     }
 }
 

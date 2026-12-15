@@ -176,18 +176,7 @@ impl<Block: EntityRef + ReservedValue, Inst: EntityRef + ReservedValue> EntityLa
     pub fn remove_block(&mut self, block: Block) {
         assert!(self.contains_block(block), "unknown block");
         assert!(self.first_inst(block).is_none(), "block is not empty");
-        let prev = self.blocks[block].prev;
-        let next = self.blocks[block].next;
-        if let Some(prev) = prev.expand() {
-            self.blocks[prev].next = next;
-        } else {
-            self.first = next;
-        }
-        if let Some(next) = next.expand() {
-            self.blocks[next].prev = prev;
-        } else {
-            self.last = prev;
-        }
+        self.unlink_block(block);
         self.blocks[block] = BlockNode::default();
         self.len -= 1;
     }
@@ -196,6 +185,18 @@ impl<Block: EntityRef + ReservedValue, Inst: EntityRef + ReservedValue> EntityLa
         if block == before {
             return;
         }
+        self.unlink_block(block);
+        let prev = self.blocks[before].prev;
+        self.blocks[block].prev = prev;
+        self.blocks[block].next = before.into();
+        self.blocks[before].prev = block.into();
+        if let Some(prev) = prev.expand() {
+            self.blocks[prev].next = block.into();
+        } else {
+            self.first = block.into();
+        }
+    }
+    fn unlink_block(&mut self, block: Block) {
         let prev = self.blocks[block].prev;
         let next = self.blocks[block].next;
         if let Some(prev) = prev.expand() {
@@ -207,15 +208,6 @@ impl<Block: EntityRef + ReservedValue, Inst: EntityRef + ReservedValue> EntityLa
             self.blocks[next].prev = prev;
         } else {
             self.last = prev;
-        }
-        let prev = self.blocks[before].prev;
-        self.blocks[block].prev = prev;
-        self.blocks[block].next = before.into();
-        self.blocks[before].prev = block.into();
-        if let Some(prev) = prev.expand() {
-            self.blocks[prev].next = block.into();
-        } else {
-            self.first = block.into();
         }
     }
     fn link_inst(&mut self, block: Block, inst: Inst, prev: Option<Inst>, next: Option<Inst>) {
@@ -319,6 +311,16 @@ impl<Inst: EntityRef + ReservedValue> InstOrder<Inst> {
         a: Inst,
         b: Inst,
     ) -> bool {
+        self.cmp(layout, a, b).is_lt()
+    }
+
+    /// Compare two placed instructions in the same block.
+    pub fn cmp<Block: EntityRef + ReservedValue>(
+        &mut self,
+        layout: &EntityLayout<Block, Inst>,
+        a: Inst,
+        b: Inst,
+    ) -> core::cmp::Ordering {
         let block = layout.inst_block(a).expect("instruction is not placed");
         assert!(
             Some(block) == layout.inst_block(b),
@@ -333,11 +335,11 @@ impl<Inst: EntityRef + ReservedValue> InstOrder<Inst> {
             self.identity = Some(layout.identity.clone());
         }
         if a == b {
-            return false;
+            return core::cmp::Ordering::Equal;
         }
         self.ensure(layout, a);
         self.ensure(layout, b);
-        self.ranks[a].label < self.ranks[b].label
+        self.ranks[a].label.cmp(&self.ranks[b].label)
     }
 
     fn valid<Block: EntityRef + ReservedValue>(

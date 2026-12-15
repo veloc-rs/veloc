@@ -73,7 +73,7 @@ pub struct InstWriter<'a> {
 impl InstWriter<'_> {
     /// Copy an instruction in this DFG, retaining its logical inputs and owning its fields.
     pub fn copy(self, inst: Inst) -> Inst {
-        let values = self.dfg.inst(inst).operands_owned();
+        let values = Arguments::from_slice(self.dfg.operands(inst));
         self.copy_with_operands(inst, &values)
     }
 
@@ -112,12 +112,6 @@ impl<'a> InstView<'a> {
             Ok(())
         })
         .err()
-    }
-
-    pub(crate) fn operands_owned(&self) -> Arguments {
-        let mut values = Arguments::new();
-        self.visit_operands(|value| values.push(value));
-        values
     }
 
     pub fn is_terminator(&self) -> bool {
@@ -164,12 +158,7 @@ impl<'a> InstView<'a> {
 
     /// Memory guarantees alone do not make a call removable: it might never return.
     pub fn can_erase(&self, decls: &crate::FuncDecls) -> bool {
-        let opcode = self.opcode();
-        !opcode.is_terminator()
-            && !self.may_trap(decls)
-            && !opcode.transfers_ownership()
-            && !self.has_volatile_access()
-            && !opcode.memory_effect().may_write()
+        !self.has_side_effects(decls) && !self.opcode().transfers_ownership()
     }
 
     /// Conservative, context-free speculation. Analyses may prove more.

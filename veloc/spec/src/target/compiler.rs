@@ -218,13 +218,13 @@ impl Plan {
                     .iter()
                     .map(|cost| cost.class.as_str())
                     .collect();
-                for class in classes.difference(&modeled) {
+                if let Some(class) = classes.difference(&modeled).next() {
                     return Err(error(format!(
                         "CPU {} is missing scheduling class {class}",
                         cpu.name
                     )));
                 }
-                for class in modeled.difference(&classes) {
+                if let Some(class) = modeled.difference(&classes).next() {
                     return Err(error(format!(
                         "CPU {} references unknown scheduling class {class}",
                         cpu.name

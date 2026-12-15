@@ -30,11 +30,7 @@ impl FunctionPass for MemoryPass {
     ) -> PassOutcome {
         let layout = &config.data_layout;
         let decls = am.decls();
-        if run_memory(am.function_mut(), decls, layout, metrics) {
-            PassOutcome::Changed
-        } else {
-            PassOutcome::Unchanged
-        }
+        PassOutcome::from(run_memory(am.function_mut(), decls, layout, metrics))
     }
 }
 
@@ -56,41 +52,18 @@ impl Cell {
     }
 }
 
-fn private_slots(func: &FuncBody) -> HashSet<Value> {
-    let dfg = func.dfg();
-    let mut private = HashSet::new();
-    let mut pointers = Vec::new();
-    'slot: for &slot in func.stack_slots() {
-        pointers.clear();
-        pointers.push(slot);
-        while let Some(ptr) = pointers.pop() {
-            for site in dfg.uses(ptr) {
-                let inst = site.inst();
-                if func.layout().inst_block(inst).is_none() {
-                    continue;
-                }
-                match dfg.inst(inst) {
-                    InstView::PtrOffset { .. } => {
-                        pointers.extend_from_slice(dfg.inst_results(inst))
-                    }
-                    InstView::Load { .. } => {}
-                    InstView::Store { value, .. } if value != ptr => {}
-                    _ => continue 'slot,
-                }
-            }
-        }
-        private.insert(slot);
-    }
-    private
-}
-
 pub fn run_memory(
     func: &mut FuncBody,
     decls: &FuncDecls,
     layout: &DataLayout,
     metrics: &Profile,
 ) -> bool {
-    let private = private_slots(func);
+    let private: HashSet<_> = func
+        .stack_slots()
+        .iter()
+        .copied()
+        .filter(|&slot| veloc_analyzer::stack::visit_private_slot(func, slot, |_| {}))
+        .collect();
     let mut dead = Vec::new();
     let mut cells = VecDeque::new();
     let mut next = func.layout().block_order().next();

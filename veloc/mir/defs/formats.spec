@@ -45,9 +45,10 @@ struct Store {
 }
 struct GlobalAddr { global: GlobalId, }
 struct FuncAddr { func_id: FuncId, }
+struct Lifetime { slot: Value, }
 struct PtrOffset {
     ptr: Value,
-    offset: i32,
+    offset: Value,
 }
 struct PtrIndex {
     ptr: Value,

@@ -178,11 +178,7 @@ impl FunctionPass for ThreadingPass {
         profile.count("threading.cloned_blocks", clones);
         profile.count("threading.folded_branches", folded);
         profile.count("threading.growth_cost", (budget - remaining) as u64);
-        if changed {
-            PassOutcome::Changed
-        } else {
-            PassOutcome::Unchanged
-        }
+        PassOutcome::from(changed)
     }
 }
 

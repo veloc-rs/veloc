@@ -89,10 +89,6 @@ impl FunctionPass for PredicatePass {
             work.extend(dom.children(block).map(|child| (child, None)));
         }
         metrics.count("predicates.replaced_operands", changed);
-        if changed == 0 {
-            PassOutcome::Unchanged
-        } else {
-            PassOutcome::Changed
-        }
+        PassOutcome::from(changed != 0)
     }
 }

@@ -309,55 +309,11 @@ impl VMInstance {
         src: u32,
         len: u32,
     ) -> crate::error::Result<()> {
-        let meta = self.module.metadata();
-        let table = unsafe { &mut *self.get_table_ptr(table_idx) };
-
-        let elements = &meta.elements[elem_idx as usize];
-        let elem_len = self.element_lengths[elem_idx as usize];
-
-        if (dst as usize)
-            .checked_add(len as usize)
-            .map_or(true, |end| end > table.current_elements)
-            || (src as usize)
-                .checked_add(len as usize)
-                .map_or(true, |end| end > elem_len)
-        {
-            return Err(crate::error::Error::Trap(TrapCode::TableOutOfBounds));
-        }
-
-        let functions = self.functions();
-        let num_imported_globals = meta.num_imported_globals as u32;
-        let offsets = self.module.vm_offsets();
-
-        for i in 0..len {
-            let ops = &elements.items[(src + i) as usize];
-            let mut func_ref_ptr: *mut VMFuncRef = std::ptr::null_mut();
-            for op in ops {
-                match op {
-                    GlobalInit::RefFunc(func_idx) => {
-                        func_ref_ptr = &mut functions[*func_idx as usize] as *mut VMFuncRef;
-                    }
-                    GlobalInit::RefNull => {
-                        func_ref_ptr = std::ptr::null_mut();
-                    }
-                    GlobalInit::GlobalGet(global_idx) => {
-                        let global = unsafe {
-                            &*(*self.vmctx_ptr()).get_global_mut(
-                                offsets,
-                                *global_idx,
-                                num_imported_globals,
-                            )
-                        };
-                        func_ref_ptr = unsafe { global.value.u128.as_ptr() as *mut VMFuncRef };
-                    }
-                    _ => {}
-                }
-            }
-            unsafe {
-                *table.base.add((dst + i) as usize) = func_ref_ptr;
-            }
-        }
-        Ok(())
+        let element = &self.module.metadata().elements[elem_idx as usize];
+        let items = &element.items[..self.element_lengths[elem_idx as usize]];
+        let items = segment_slice(items, src, len)
+            .ok_or(crate::error::Error::Trap(TrapCode::TableOutOfBounds))?;
+        self.write_table(table_idx, dst, items)
     }
 
     pub(crate) fn elem_drop(&mut self, elem_idx: u32) {
@@ -374,30 +330,11 @@ impl VMInstance {
         src: u32,
         len: u32,
     ) -> crate::error::Result<()> {
-        let meta = self.module.metadata();
-        let memory = unsafe { &mut *self.get_memory_ptr(mem_idx) };
-
-        let data = &meta.data[data_idx as usize];
-        let data_len = self.data_lengths[data_idx as usize];
-
-        if (dst as usize)
-            .checked_add(len as usize)
-            .map_or(true, |end| end > memory.current_length)
-            || (src as usize)
-                .checked_add(len as usize)
-                .map_or(true, |end| end > data_len)
-        {
-            return Err(crate::error::Error::Trap(TrapCode::MemoryOutOfBounds));
-        }
-
-        unsafe {
-            core::ptr::copy_nonoverlapping(
-                data.data.as_ptr().add(src as usize),
-                memory.base.add(dst as usize),
-                len as usize,
-            );
-        }
-        Ok(())
+        let segment = &self.module.metadata().data[data_idx as usize];
+        let bytes = &segment.data[..self.data_lengths[data_idx as usize]];
+        let bytes = segment_slice(bytes, src, len)
+            .ok_or(crate::error::Error::Trap(TrapCode::MemoryOutOfBounds))?;
+        self.write_memory(mem_idx, dst, bytes)
     }
 
     pub(crate) fn data_drop(&mut self, data_idx: u32) {
@@ -541,22 +478,22 @@ impl VMInstance {
         segment_idx: u32,
         offset: u32,
     ) -> crate::error::Result<()> {
-        let meta = self.module.metadata();
-        let element = &meta.elements[segment_idx as usize];
-        let table = unsafe { &mut *self.get_table_ptr(element.table_index) };
+        let element = &self.module.metadata().elements[segment_idx as usize];
+        self.write_table(element.table_index, offset, &element.items)
+    }
 
+    fn write_table(&self, index: u32, offset: u32, items: &[Box<[GlobalInit]>]) -> Result<()> {
+        let table = unsafe { &*self.get_table_ptr(index) };
         if (offset as usize)
-            .checked_add(element.items.len())
-            .map_or(true, |end| end > table.current_elements)
+            .checked_add(items.len())
+            .is_none_or(|end| end > table.current_elements)
         {
             return Err(crate::error::Error::Trap(TrapCode::TableOutOfBounds));
         }
 
         let functions = self.functions();
-        let offsets = self.module.vm_offsets();
-        let num_imported_globals = meta.num_imported_globals as u32;
 
-        for (i, ops) in element.items.iter().enumerate() {
+        for (i, ops) in items.iter().enumerate() {
             let mut func_ref_ptr: *mut VMFuncRef = std::ptr::null_mut();
             for op in ops {
                 match op {
@@ -567,13 +504,7 @@ impl VMInstance {
                         func_ref_ptr = std::ptr::null_mut();
                     }
                     GlobalInit::GlobalGet(global_idx) => {
-                        let global = unsafe {
-                            &*(*self.vmctx_ptr()).get_global_mut(
-                                offsets,
-                                *global_idx,
-                                num_imported_globals,
-                            )
-                        };
+                        let global = unsafe { &*self.get_global_ptr(*global_idx) };
                         func_ref_ptr = unsafe { global.value.u128.as_ptr() as *mut VMFuncRef };
                     }
                     _ => {}
@@ -592,24 +523,31 @@ impl VMInstance {
         offset: u32,
     ) -> crate::error::Result<()> {
         let data = &self.module.metadata().data[segment_idx as usize];
-        let memory = unsafe { &mut *self.get_memory_ptr(data.memory_index) };
+        self.write_memory(data.memory_index, offset, &data.data)
+    }
 
+    fn write_memory(&self, index: u32, offset: u32, bytes: &[u8]) -> Result<()> {
+        let memory = unsafe { &*self.get_memory_ptr(index) };
         if (offset as usize)
-            .checked_add(data.data.len())
-            .map_or(true, |end| end > memory.current_length)
+            .checked_add(bytes.len())
+            .is_none_or(|end| end > memory.current_length)
         {
             return Err(crate::error::Error::Trap(TrapCode::MemoryOutOfBounds));
         }
 
         unsafe {
             core::ptr::copy_nonoverlapping(
-                data.data.as_ptr(),
+                bytes.as_ptr(),
                 memory.base.add(offset as usize),
-                data.data.len(),
+                bytes.len(),
             );
         }
         Ok(())
     }
+}
+
+fn segment_slice<T>(items: &[T], offset: u32, len: u32) -> Option<&[T]> {
+    items.get(offset as usize..)?.get(..len as usize)
 }
 
 impl VMInstance {

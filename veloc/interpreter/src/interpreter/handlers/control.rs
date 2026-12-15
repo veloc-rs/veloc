@@ -64,7 +64,6 @@ define_control_handlers! {
             Some(pc) => {
                 next_ip = frame.func.code.as_ptr().add(pc);
                 values_ptr = interpreter.value_stack.as_mut_ptr().add(frame.base);
-                dispatch_next!(next_ip, values_ptr);
             }
             None => return DispatchExit::Returned,
         }
@@ -101,7 +100,6 @@ define_control_handlers! {
                 }
                 next_ip = frame.func.code.as_ptr();
                 values_ptr = interpreter.value_stack.as_mut_ptr().add(frame.base);
-                dispatch_next!(next_ip, values_ptr);
             }
             CallTarget::Host(host) => {
                 if program
@@ -163,7 +161,6 @@ define_control_handlers! {
                 }
                 next_ip = frame.func.code.as_ptr();
                 values_ptr = interpreter.value_stack.as_mut_ptr().add(frame.base);
-                dispatch_next!(next_ip, values_ptr);
             }
             Some(CallTarget::Host(host)) => {
                 if program
@@ -256,7 +253,6 @@ define_control_handlers! {
             Ok(super::super::callable::Action::Enter(pc)) => {
                 next_ip = frame.func.code.as_ptr().add(pc);
                 values_ptr = interpreter.value_stack.as_mut_ptr().add(frame.base);
-                dispatch_next!(next_ip, values_ptr);
             }
             Ok(super::super::callable::Action::Continue) => {},
             Ok(super::super::callable::Action::Returned) => return DispatchExit::Returned,

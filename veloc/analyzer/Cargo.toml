@@ -10,5 +10,6 @@ profile = ["dep:veloc-profile"]
 veloc-profile = { workspace = true, optional = true }
 veloc-collections = { workspace = true }
 veloc-mir = { workspace = true }
+veloc-types = { workspace = true }
 bitvec = { workspace = true }
 cranelift-entity = { workspace = true }
