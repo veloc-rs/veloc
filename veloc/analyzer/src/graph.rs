@@ -1,7 +1,7 @@
 //! IR-independent control-flow analyses over dense entity IDs.
 //! Instruction semantics and cache invalidation remain with each IR adapter.
-use alloc::vec::Vec;
-use cranelift_entity::{EntityRef, SecondaryMap};
+use alloc::{collections::BinaryHeap, vec::Vec};
+use cranelift_entity::{EntityRef, EntitySet, SecondaryMap};
 
 #[cfg(test)]
 mod tests {
@@ -66,6 +66,64 @@ mod tests {
 }
 
 pub use veloc_collections::graph::{ControlFlowGraph, DominatorTree};
+
+/// On-demand iterated dominance frontiers for multiple variables in one CFG.
+/// Only the dominator tree depths are precomputed.
+pub struct IteratedDominanceFrontier<'a, B: EntityRef> {
+    cfg: &'a ControlFlowGraph<B>,
+    dom: &'a DominatorTree<B>,
+    depth: SecondaryMap<B, usize>,
+}
+
+impl<'a, B: EntityRef + Ord> IteratedDominanceFrontier<'a, B> {
+    pub fn new(cfg: &'a ControlFlowGraph<B>, dom: &'a DominatorTree<B>, entry: B) -> Self {
+        let mut depth = SecondaryMap::new();
+        let mut pending = alloc::vec![entry];
+        while let Some(block) = pending.pop() {
+            for child in dom.children(block) {
+                depth[child] = depth[block] + 1;
+                pending.push(child);
+            }
+        }
+        Self { cfg, dom, depth }
+    }
+
+    /// Place merges only where the variable is live on entry. Each merge
+    /// becomes a definition for the next iteration, including at loop headers.
+    pub fn compute(&self, defs: &[B], live_in: &EntitySet<B>) -> Vec<B> {
+        let mut roots: BinaryHeap<_> = defs
+            .iter()
+            .copied()
+            // The entry's frontier is empty when it has no incoming edges.
+            .filter(|&b| self.dom.is_reachable(b) && !self.cfg.preds(b).is_empty())
+            .map(|b| (self.depth[b], b))
+            .collect();
+        let mut visited = EntitySet::new();
+        let mut placed = EntitySet::new();
+        let mut work = Vec::new();
+        let mut merges = Vec::new();
+        // Deepest roots first: once a subtree has been scanned, any edge
+        // leaving an ancestor's subtree has already been considered too.
+        while let Some((level, root)) = roots.pop() {
+            work.push(root);
+            while let Some(block) = work.pop() {
+                if !visited.insert(block) {
+                    continue;
+                }
+                work.extend(self.dom.children(block));
+                for &succ in self.cfg.succs(block) {
+                    // An edge from this subtree to a deeper node stays
+                    // strictly below the root. A backedge to the root counts.
+                    if self.depth[succ] <= level && live_in.contains(succ) && placed.insert(succ) {
+                        merges.push(succ);
+                        roots.push((self.depth[succ], succ));
+                    }
+                }
+            }
+        }
+        merges
+    }
+}
 
 /// Post-dominance with respect to paths reaching an exit. Blocks in non-exiting
 /// regions only post-dominate themselves; this does not prove termination.

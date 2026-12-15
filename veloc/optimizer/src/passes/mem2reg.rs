@@ -1,16 +1,21 @@
-//! Promote initialized, nonescaping stack cells to SSA. Disjoint fields of one
-//! slot can be promoted independently after SROA selects their representation.
+//! Promote initialized private stack cells to pruned SSA. SROA determines
+//! the representation of overlapping accesses before promotion.
 use crate::{FunctionPass, OptConfig, PassOutcome, Profile};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
-use veloc_analyzer::AnalysisManager;
-use veloc_analyzer::stack::visit_partitions;
-use veloc_mir::{Block, FuncBody, Inst, InstView, Opcode, Type, function::InstOrder};
+use cranelift_entity::{EntitySet, SecondaryMap};
+use veloc_analyzer::{
+    AnalysisManager, Dominators, graph::IteratedDominanceFrontier, stack::visit_partitions,
+};
+use veloc_mir::{Block, FuncBody, Inst, InstView, Opcode, Type, Value};
 
 pub struct Mem2RegPass;
 
+type Accesses = SecondaryMap<Block, Vec<(Inst, usize)>>;
+
 struct Cell {
     ty: Type,
-    accesses: BTreeMap<Block, Vec<Inst>>,
+    defs: Vec<Block>,
+    // Blocks that read the incoming value before their first store.
+    uses: Vec<Block>,
 }
 
 impl FunctionPass for Mem2RegPass {
@@ -24,102 +29,199 @@ impl FunctionPass for Mem2RegPass {
         config: &OptConfig,
         metrics: &Profile,
     ) -> PassOutcome {
-        let f = am.function_mut();
-        let mut cells = Vec::new();
-        for &slot in f.stack_slots() {
-            visit_partitions(f, slot, &config.data_layout, |part| {
-                if part.is_volatile() {
-                    return;
-                }
-                let Some(ty) = part.uniform_type() else {
-                    return;
-                };
-                let mut accesses = BTreeMap::<Block, Vec<Inst>>::new();
-                for field in part.accesses {
-                    let block = f.layout().inst_block(field.inst).unwrap();
-                    accesses.entry(block).or_default().push(field.inst);
-                }
-                cells.push(Cell { ty, accesses });
-            });
-        }
-        let mut order = InstOrder::default();
+        let (cells, accesses) = collect(am.function(), &config.data_layout);
+
+        // Store-only cells and reads satisfied within their block need no CFG analysis.
+        let cross_block = cells
+            .iter()
+            .any(|c| !c.uses.is_empty() && !c.defs.is_empty());
+        let dom = cross_block.then(|| am.take_dominators());
+        let f = am.function();
+        let mut idf = None;
+        let mut merges = Vec::new();
+        let mut promoted = vec![false; cells.len()];
         let mut changed = 0;
-        for mut cell in cells {
-            // DFG use lists can visit a load before an earlier store.
-            for insts in cell.accesses.values_mut() {
-                insts.sort_unstable_by(|&a, &b| order.cmp(f.layout(), a, b));
+        for (id, cell) in cells.iter().enumerate() {
+            if cell.defs.is_empty() {
+                continue;
             }
-            if promote(f, cell) {
-                changed += 1;
+            if !cell.uses.is_empty() {
+                let Some(blocks) = cell.merge_blocks(f, dom.as_ref().unwrap(), &mut idf) else {
+                    continue;
+                };
+                merges.extend(blocks.into_iter().map(|block| (block, id)));
             }
+            promoted[id] = true;
+            changed += 1;
         }
         metrics.count("mem2reg.cells", changed);
-        PassOutcome::from(changed != 0)
+        if changed == 0 {
+            return PassOutcome::Unchanged;
+        }
+        let f = am.function_mut();
+        let mut params = SecondaryMap::<Block, Vec<(usize, Value)>>::new();
+        for (block, id) in merges {
+            let param = f.edit().append_block_param(block, cells[id].ty);
+            params[block].push((id, param));
+        }
+        rename(f, dom.as_ref(), &accesses, &params, &promoted);
+        PassOutcome::Changed
     }
 }
 
-fn promote(f: &mut FuncBody, mut cell: Cell) -> bool {
-    let entry = f.entry_block();
-    let is_store = |inst: Inst| f.dfg().opcode(inst) == Opcode::Store;
-    let mut writes = HashSet::new();
-    let mut pending = Vec::new();
-    for (&block, insts) in &cell.accesses {
-        if insts.iter().copied().any(is_store) {
-            writes.insert(block);
-        }
-        if !is_store(insts[0]) {
-            pending.push(block);
+fn collect(f: &FuncBody, layout: &veloc_types::DataLayout) -> (Vec<Cell>, Accesses) {
+    let mut cells = Vec::new();
+    let mut owner = SecondaryMap::<Inst, Option<usize>>::new();
+    for &slot in f.stack_slots() {
+        visit_partitions(f, slot, layout, |part| {
+            if part.is_volatile() {
+                return;
+            }
+            let Some(ty) = part.uniform_type() else {
+                return;
+            };
+            for access in part.accesses {
+                owner[access.inst] = Some(cells.len());
+            }
+            cells.push(Cell {
+                ty,
+                defs: Vec::new(),
+                uses: Vec::new(),
+            });
+        });
+    }
+
+    let mut accesses = Accesses::new();
+    if cells.is_empty() {
+        return (cells, accesses);
+    }
+    // One layout walk gives every cell its accesses in program order.
+    for block in f.layout().block_order() {
+        for inst in f.layout().block_insts(block) {
+            let Some(id) = owner[inst] else { continue };
+            accesses[block].push((inst, id));
+            let cell = &mut cells[id];
+            if cell.defs.last() == Some(&block) {
+                continue;
+            }
+            if f.dfg().opcode(inst) == Opcode::Store {
+                cell.defs.push(block);
+            } else if cell.uses.last() != Some(&block) {
+                cell.uses.push(block);
+            }
         }
     }
-    let mut live_in = BTreeSet::new();
-    let mut live_out = HashSet::new();
-    // A load before the first store needs the incoming value. Carry it
-    // backwards through predecessors until a store supplies it.
-    while let Some(block) = pending.pop() {
-        if live_in.insert(block) {
-            // Reject before mutating the CFG if any incoming path lacks a
-            // definition. Branch-local initializers need no entry store.
-            if block == entry || f.cfg().preds(block).is_empty() {
-                return false;
+
+    (cells, accesses)
+}
+
+impl Cell {
+    /// None rejects the cell before any block parameters or uses are changed.
+    fn merge_blocks<'a>(
+        &self,
+        f: &'a FuncBody,
+        dom: &'a Dominators,
+        idf: &mut Option<IteratedDominanceFrontier<'a, Block>>,
+    ) -> Option<Vec<Block>> {
+        if self
+            .defs
+            .iter()
+            .chain(&self.uses)
+            .any(|&b| !dom.is_reachable(b))
+        {
+            return None;
+        }
+        // One defining block suffices if it strictly dominates every incoming read.
+        if let &[def] = self.defs.as_slice() {
+            return self
+                .uses
+                .iter()
+                .all(|&b| b != def && dom.dominates(def, b))
+                .then(Vec::new);
+        }
+
+        // Walk backwards from upward-exposed loads, stopping at definitions.
+        let mut defs = EntitySet::new();
+        defs.extend(self.defs.iter().copied());
+        let mut live = EntitySet::new();
+        let mut pending = self.uses.clone();
+        while let Some(block) = pending.pop() {
+            if !live.insert(block) {
+                continue;
+            }
+            // MIR has no undef to supply on an uninitialized or unreachable edge.
+            if f.cfg().preds(block).is_empty() {
+                return None;
             }
             for &pred in f.cfg().preds(block) {
-                if live_out.insert(pred) && !writes.contains(&pred) {
+                if !dom.is_reachable(pred) {
+                    return None;
+                }
+                if !defs.contains(pred) {
                     pending.push(pred);
                 }
             }
         }
+        let frontier = idf
+            .get_or_insert_with(|| IteratedDominanceFrontier::new(f.cfg(), dom, f.entry_block()));
+        Some(frontier.compute(&self.defs, &live))
     }
+}
 
-    let mut params = BTreeMap::new();
-    for block in live_in {
-        params.insert(block, f.edit().append_block_param(block, cell.ty));
-        cell.accesses.entry(block).or_default();
+fn rename(
+    f: &mut FuncBody,
+    dom: Option<&Dominators>,
+    accesses: &Accesses,
+    params: &SecondaryMap<Block, Vec<(usize, Value)>>,
+    promoted: &[bool],
+) {
+    let mut current = vec![None; promoted.len()];
+    let mut undo = Vec::new();
+    let mut dead = Vec::new();
+    // Without a tree every block is independent. Unreachable blocks can
+    // likewise only participate in block-local promotion.
+    let mut pending = Vec::new();
+    for &block in f.cfg().blocks() {
+        if block == f.entry_block()
+            || (!accesses[block].is_empty() && dom.is_none_or(|d| !d.is_reachable(block)))
+        {
+            pending.push((block, 0));
+        }
     }
-
-    for (&block, insts) in &cell.accesses {
-        let mut current = params.get(&block).copied();
-        for &inst in insts {
+    while let Some((block, checkpoint)) = pending.pop() {
+        // Restore the parent's definitions before entering a sibling subtree.
+        while undo.len() > checkpoint {
+            let (id, old) = undo.pop().unwrap();
+            current[id] = old;
+        }
+        for &(id, param) in &params[block] {
+            undo.push((id, current[id].replace(param)));
+        }
+        for &(inst, id) in &accesses[block] {
+            if !promoted[id] {
+                continue;
+            }
             match f.dfg().inst(inst) {
-                InstView::Store { value, .. } => current = Some(value),
+                InstView::Store { value, .. } => undo.push((id, current[id].replace(value))),
                 InstView::Load { .. } => {
                     let result = f.dfg().first_result(inst).unwrap();
-                    f.edit().replace_all_uses(result, current.unwrap());
+                    f.edit().replace_all_uses(result, current[id].unwrap());
                 }
                 _ => unreachable!(),
             }
+            dead.push(inst);
         }
-        // Install edge uses now, so replacing a load in a later block also
-        // updates values already forwarded from this block.
-        if live_out.contains(&block) {
+        if f.cfg().succs(block).iter().any(|&b| !params[b].is_empty()) {
             let term = f.layout().last_inst(block).unwrap();
-            let value = current.unwrap();
             f.edit().edit_successors(term, |edge| {
-                if params.contains_key(&edge.block) {
-                    edge.args.push(value);
+                for &(id, _) in &params[edge.block] {
+                    edge.args.push(current[id].unwrap());
                 }
             });
         }
+        if let Some(dom) = dom {
+            pending.extend(dom.children(block).map(|child| (child, undo.len())));
+        }
     }
-    f.edit().erase_insts(cell.accesses.values().flatten());
-    true
+    f.edit().erase_insts(&dead);
 }

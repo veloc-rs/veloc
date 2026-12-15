@@ -62,7 +62,7 @@ impl FunctionPass for SroaPass {
                     }
                 }
                 for &field in part.accesses {
-                    if field.ty == ty && field.bytes() == bytes {
+                    if field.ty == ty {
                         continue;
                     }
                     let shift = if layout.little_endian {

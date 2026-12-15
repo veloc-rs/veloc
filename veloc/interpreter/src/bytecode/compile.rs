@@ -1,3 +1,4 @@
+use super::stack::{StackLayout, stack_layout};
 use crate::bytecode::inst::{CodeWord, Reg, TypePair, emit, emit_auto};
 use cranelift_entity::SecondaryMap;
 use smallvec::SmallVec;
@@ -341,7 +342,7 @@ struct Compiler<'a> {
     literal_regs: Vec<Reg>,
     code: Vec<CodeWord>,
     data_section: DataSection,
-    stack: super::stack::StackLayout,
+    stack: StackLayout,
     block_to_pc: SecondaryMap<Block, u32>,
     jump_fixups: Vec<(usize, Block)>,
     br_fixups: Vec<(usize, Block, Block)>,
@@ -354,9 +355,8 @@ impl<'a> Compiler<'a> {
         func: &'a FuncBody,
         mapper: ValueMapper,
         liveness: &'a veloc_analyzer::Liveness,
+        stack: StackLayout,
     ) -> Self {
-        let stack = super::stack::stack_layout(func).expect("checked stack layout");
-
         Self {
             callable_values: func
                 .dfg()
@@ -1171,6 +1171,7 @@ pub(crate) fn compile_function(
     func_id: FuncId,
     func: &FuncBody,
 ) -> crate::error::Result<CompiledFunction> {
+    let stack = stack_layout(func).map_err(crate::Error::Message)?;
     // The register representation and opcode handlers currently support scalar
     // values only. Check before fusion/emission, including block parameters and
     // values moved or returned without going through a typed opcode dispatch.
@@ -1195,7 +1196,7 @@ pub(crate) fn compile_function(
     let liveness = analyze_liveness(func);
 
     let mapper = ValueMapper::new(func, &liveness.intervals);
-    let mut compiler = Compiler::new(func, mapper, &liveness);
+    let mut compiler = Compiler::new(func, mapper, &liveness, stack);
 
     compiler
         .apply_rpo(&rpo)
@@ -1327,7 +1328,8 @@ impl<'a> Compiler<'a> {
         if offset.checked_add(range.bytes)? > size {
             return None;
         }
-        self.stack.offsets[range.base].checked_add(offset)
+        // The entire frame fits in u32 and the access fits in its slot.
+        Some(self.stack.offsets[range.base] + offset)
     }
 
     fn compile_inst(&mut self, inst: Inst) -> Option<()> {

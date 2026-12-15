@@ -5,10 +5,10 @@ use veloc_mir::{
 };
 use veloc_types::DataLayout;
 
-/// Visit all attached memory accesses. Returns false if the pointer is used
-/// as data or escapes the supported address operations. In that case callers
-/// must discard any partial results. An unknown offset alone is not an escape.
-pub fn visit_private_slot(f: &FuncBody, slot: Value, mut visit: impl FnMut(Inst)) -> bool {
+/// Return true if the slot stays private and the visitor accepts every access.
+/// Stop on the first escape or rejection. Callers must discard partial results
+/// on failure. An unknown offset alone is not an escape.
+pub fn visit_private_slot(f: &FuncBody, slot: Value, mut visit: impl FnMut(Inst) -> bool) -> bool {
     let dfg = f.dfg();
     debug_assert!(dfg.stack_slot_layout(slot).is_some());
     let mut pending = Vec::new();
@@ -16,17 +16,18 @@ pub fn visit_private_slot(f: &FuncBody, slot: Value, mut visit: impl FnMut(Inst)
     loop {
         for site in dfg.uses(ptr) {
             let inst = site.inst();
-            if f.layout().inst_block(inst).is_none() {
-                continue;
-            }
             match dfg.inst(inst) {
                 InstView::PtrOffset { .. } | InstView::PtrIndex { .. } => {
                     pending.extend_from_slice(dfg.inst_results(inst));
+                    continue;
                 }
-                InstView::Load { .. } => visit(inst),
-                InstView::Store { value, .. } if value != ptr => visit(inst),
-                InstView::Lifetime { .. } => {}
+                InstView::Load { .. } => {}
+                InstView::Store { value, .. } if value != ptr => {}
+                InstView::Lifetime { .. } => continue,
                 _ => return false,
+            }
+            if !visit(inst) {
+                return false;
             }
         }
         let Some(next) = pending.pop() else {
@@ -47,9 +48,6 @@ pub fn local_lifetime(
     let mut end = None;
     for site in f.dfg().uses(slot) {
         let inst = site.inst();
-        if f.layout().inst_block(inst).is_none() {
-            continue;
-        }
         let boundary = match f.dfg().opcode(inst) {
             Opcode::LifetimeStart => &mut start,
             Opcode::LifetimeEnd => &mut end,
@@ -65,13 +63,12 @@ pub fn local_lifetime(
     if layout.inst_block(end) != Some(block) || !order.comes_before(layout, start, end) {
         return None;
     }
-    let mut contained = true;
-    let private = visit_private_slot(f, slot, |inst| {
-        contained &= layout.inst_block(inst) == Some(block)
+    visit_private_slot(f, slot, |inst| {
+        layout.inst_block(inst) == Some(block)
             && order.comes_before(layout, start, inst)
-            && order.comes_before(layout, inst, end);
-    });
-    (private && contained).then_some((block, start, end))
+            && order.comes_before(layout, inst, end)
+    })
+    .then_some((block, start, end))
 }
 
 /// One statically located access within a slot, in the half-open byte
@@ -86,21 +83,6 @@ pub struct SlotAccess {
 }
 
 impl SlotAccess {
-    fn resolve(f: &FuncBody, slot: Value, inst: Inst, layout: &DataLayout) -> Option<Self> {
-        let access = f.access(inst)?;
-        let range = access.range(layout)?;
-        let (size, _) = f.dfg().stack_slot_layout(slot)?;
-        let start = u32::try_from(range.offset).ok()?;
-        let end = start.checked_add(range.bytes)?;
-        (range.base == slot && start < end && end <= size).then_some(Self {
-            inst,
-            ty: access.ty,
-            start,
-            end,
-            flags: access.flags,
-        })
-    }
-
     pub fn bytes(self) -> u32 {
         self.end - self.start
     }
@@ -128,23 +110,44 @@ impl Partition<'_> {
     }
 }
 
-/// Validate the whole object before yielding any partitions. In-bounds
-/// ranges are linear after normalizing to the target pointer width.
+/// Partition a declared stack slot unless it escapes or has an unknown access
+/// range. Ignore proven out-of-bounds accesses, which cannot execute on a
+/// defined path.
 pub fn visit_partitions(
     f: &FuncBody,
     slot: Value,
     layout: &DataLayout,
     mut visit: impl FnMut(Partition<'_>),
 ) {
+    let (size, _) = f
+        .dfg()
+        .stack_slot_layout(slot)
+        .expect("declared stack slot");
     let mut accesses = Vec::new();
-    let mut unknown = false;
-    let private = visit_private_slot(f, slot, |inst| {
-        match SlotAccess::resolve(f, slot, inst, layout) {
-            Some(access) => accesses.push(access),
-            None => unknown = true,
+    let complete = visit_private_slot(f, slot, |inst| {
+        let access = f
+            .access(inst)
+            .expect("visit_private_slot visits loads and stores");
+        let Some(range) = access.range(layout).filter(|r| r.base == slot) else {
+            return false;
+        };
+        // The offset has already wrapped to the target pointer width.
+        // The entire access must fit in the slot without further wrapping.
+        if let Ok(start) = u32::try_from(range.offset)
+            && let Some(end) = start.checked_add(range.bytes)
+            && end <= size
+        {
+            accesses.push(SlotAccess {
+                inst,
+                ty: access.ty,
+                start,
+                end,
+                flags: access.flags,
+            });
         }
+        true
     });
-    if !private || unknown {
+    if !complete {
         return;
     }
     accesses.sort_unstable_by_key(|a| a.start);

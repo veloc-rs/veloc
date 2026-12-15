@@ -356,11 +356,6 @@ impl<'a> ProgramBuilder<'a> {
 
     /// Compile and publish the module only after all imports are linked.
     pub fn finish(self) -> Result<ModuleId> {
-        for (_, function) in self.module.functions() {
-            if let Some(body) = function.body {
-                crate::bytecode::stack_layout(body).map_err(Error::Message)?;
-            }
-        }
         for (func, function) in self.module.functions() {
             if !function.is_defined() && self.targets[func].is_none() {
                 return Err(Error::UnresolvedImport {

@@ -36,26 +36,14 @@ impl FunctionPass for LoopMemoryPass {
                 .block_insts(header)
                 .chain(f.layout().block_insts(latch))
                 .collect();
-            let stores: Vec<_> = insts
-                .iter()
-                .copied()
-                .filter(|&i| matches!(f.dfg().inst(i), InstView::Store { .. }))
-                .collect();
-            let Some(&store) = stores.first() else {
+            let Some((ptr, offset, value)) = insts.iter().find_map(|&i| match f.dfg().inst(i) {
+                InstView::Store {
+                    ptr, offset, value, ..
+                } => Some((ptr, offset, value)),
+                _ => None,
+            }) else {
                 continue;
             };
-            let InstView::Store {
-                ptr,
-                offset,
-                value,
-                flags,
-            } = f.dfg().inst(store)
-            else {
-                unreachable!()
-            };
-            if flags.is_volatile() {
-                continue;
-            }
             let address = f.address(ptr, i64::from(offset));
             let ty = f.dfg().value_type(value);
             let owner = match f.dfg().value_def(ptr) {

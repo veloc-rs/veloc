@@ -40,7 +40,12 @@ pub struct DataLayout {
 impl DataLayout {
     pub fn layout_of(&self, ty: Type) -> Option<TypeLayout> {
         let layout = self.types.iter().find(|(candidate, _)| *candidate == ty)?.1;
-        if !layout.align.is_power_of_two() {
+        if !layout.align.is_power_of_two()
+            || matches!(
+                layout.store_size,
+                TypeSize::Fixed(0) | TypeSize::Scalable { min_bytes: 0 }
+            )
+        {
             return None;
         }
         if ty == Type::PTR && layout.store_size.fixed_bytes() != Some(u32::from(self.pointer_size))

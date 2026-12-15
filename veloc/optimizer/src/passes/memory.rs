@@ -62,7 +62,7 @@ pub fn run_memory(
         .stack_slots()
         .iter()
         .copied()
-        .filter(|&slot| veloc_analyzer::stack::visit_private_slot(func, slot, |_| {}))
+        .filter(|&slot| veloc_analyzer::stack::visit_private_slot(func, slot, |_| true))
         .collect();
     let mut dead = Vec::new();
     let mut cells = VecDeque::new();
