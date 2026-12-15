@@ -236,7 +236,7 @@ An optional `-> (T, Type::BOOL)` annotates multiple results; `-> ()` annotates
 an instruction without results. These annotations check the existing result
 types and never allocate or change result values. The expression host still
 requires a single result.
-Rule authors must preserve memory, trap and ownership semantics, including when
+Rule authors must preserve memory and trap semantics, including when
 changing opcodes; generated Rust does not add compile-time effect assertions.
 Variable operands, embedded SSA attributes and
 context-dependent instruction contracts require a separate host adapter.

@@ -100,13 +100,10 @@ pub(super) fn parse(
             Kind::Call(kind, mut args) if kind == "function" && args.len() == 1 => {
                 Ok(SignatureSource::Function(name(source, args.remove(0))?))
             }
-            Kind::Call(kind, mut args) if kind == "callable" && args.len() == 1 => {
-                Ok(SignatureSource::Value(name(source, args.remove(0))?))
-            }
             _ => Err(Error::at(
                 source,
                 node.offset,
-                "expected signature parameter, function(parameter) or callable(parameter)",
+                "expected signature parameter or function(parameter)",
             )),
         })
         .transpose()?;
@@ -289,10 +286,7 @@ pub(crate) fn signature(
     let mut variables = BTreeMap::new();
     for generic in sig.generics {
         identifier(source, generic.offset, &generic.name)?;
-        if generic.moves
-            || types.sets.contains_key(&generic.name)
-            || types.exact.contains_key(&generic.name)
-        {
+        if types.sets.contains_key(&generic.name) || types.exact.contains_key(&generic.name) {
             return Err(Error::at(
                 source,
                 generic.offset,
@@ -423,15 +417,7 @@ pub(crate) fn signature(
             )?);
             ParamKind::Value
         };
-        if param.moves && !matches!(kind, ParamKind::Value | ParamKind::Values) {
-            return Err(Error::at(
-                source,
-                param.offset,
-                "move requires a value operand; successor arguments transfer on their edge",
-            ));
-        }
         params.push(Param {
-            moves: param.moves,
             name: param.name,
             kind,
         });
@@ -700,47 +686,15 @@ pub(super) fn validate_packing(source: &str, op: &Op, format: &Format) -> Result
             ));
         }
         (Some(source), TypeList::Signature) => {
-            match source {
-                SignatureSource::Value(param) => {
-                    let index = op
-                        .params
-                        .iter()
-                        .filter(|p| p.kind == ParamKind::Value)
-                        .position(|p| p.name == *param);
-                    let patterns = match &op.signature.operands {
-                        TypeList::Fixed(patterns) | TypeList::Variadic(patterns) => patterns,
-                        TypeList::Signature => {
-                            unreachable!("operands cannot use signature results")
-                        }
-                    };
-                    if index.and_then(|i| patterns.get(i)) != Some(&Pattern::Callable) {
-                        return Err(fail(format!(
-                            "signature source `{param}` must be a Callable value operand"
-                        )));
-                    }
-                    if !op
-                        .bindings()
-                        .values()
-                        .any(|binding| matches!(binding, Binding::Name(name) if name == param))
-                    {
-                        return Err(fail(format!(
-                            "signature source `{param}` requires direct value storage"
-                        )));
-                    }
-                }
-                SignatureSource::Function(param) | SignatureSource::Signature(param) => {
-                    let expected = if matches!(source, SignatureSource::Function(_)) {
-                        "FuncId"
-                    } else {
-                        "SigId"
-                    };
-                    if !matches!(params.get(param.as_str()), Some(ParamKind::Property(ty)) if ty == expected)
-                    {
-                        return Err(fail(format!(
-                            "signature source `{param}` must be a {expected} property"
-                        )));
-                    }
-                }
+            let (param, expected) = match source {
+                SignatureSource::Function(param) => (param, "FuncId"),
+                SignatureSource::Signature(param) => (param, "SigId"),
+            };
+            if !matches!(params.get(param.as_str()), Some(ParamKind::Property(ty)) if ty == expected)
+            {
+                return Err(fail(format!(
+                    "signature source `{param}` must be a {expected} property"
+                )));
             }
             if op
                 .params

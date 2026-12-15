@@ -12,14 +12,8 @@ impl SignatureInfo for veloc_types::Signature {
     fn returns(&self) -> &[Type] {
         self.returns()
     }
-    fn types(&self) -> &[Type] {
-        self.types()
-    }
     fn is_variadic(&self) -> bool {
         self.variadic
-    }
-    fn same_call_conv(&self, other: &veloc_types::Signature) -> bool {
-        self.call_conv == other.call_conv
     }
 }
 

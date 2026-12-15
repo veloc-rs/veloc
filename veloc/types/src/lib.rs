@@ -11,29 +11,13 @@ pub use comparison::{FloatCC, IntCC};
 mod effects;
 pub use effects::{MemFlags, MemoryEffect, OpTraits, Region};
 
-mod context;
-pub use context::TypeContext;
-
 mod signature;
-pub use signature::{CallConv, SigId, Signature, SignatureError, Signatures};
+pub use signature::{CallConv, SigId, Signature, Signatures};
 
 mod layout;
 pub use layout::{DataLayout, TypeLayout};
 mod memory;
 pub use memory::{MemoryLocation, ranges_may_overlap};
-
-/// Callable environment contracts, not a CPS calling convention.
-/// Lifetime and call multiplicity are distinct; these are the combinations
-/// supported by the IR, not a claim that every owned closure must be one-shot.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum CallableKind {
-    /// Borrows the creating activation; reusable while that activation is alive.
-    Local,
-    /// Owns captures; must be called, transferred or explicitly dropped once.
-    Owned,
-    /// Reentrant immutable environment containing only duplicable captures.
-    Shared,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Scalar {

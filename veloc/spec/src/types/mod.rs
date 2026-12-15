@@ -140,15 +140,6 @@ impl Types {
     }
 
     pub fn compile(records: &[Decl], source: &str) -> Result<Self, Error> {
-        if let Some(record) = records.iter().find(|r| {
-            matches!(&r.kind, DeclKind::Type { .. } | DeclKind::TypeSet(_)) && r.name == "Callable"
-        }) {
-            return Err(Error::at(
-                source,
-                record.offset,
-                "Callable is a reserved structural type name",
-            ));
-        }
         let declarations = crate::types::resolve::compile(records, source)?;
         let mut types = Self {
             scalars: declarations.scalars,

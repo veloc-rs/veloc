@@ -92,8 +92,7 @@ impl Liveness {
                 });
             }
             for inst in func.layout().block_insts(block) {
-                // Preserve control flow, observable effects, trapping operations
-                // and ownership transfers according to the IR's erase contract.
+                // Preserve control flow, observable effects and potentially trapping operations.
                 let view = func.dfg().inst(inst);
                 // Lifetime hints should not keep an otherwise dead object alive.
                 if !matches!(view, InstView::Lifetime { .. }) && !view.can_erase(decls) {

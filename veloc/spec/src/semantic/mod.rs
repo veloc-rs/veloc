@@ -457,17 +457,14 @@ mod tests {
     fn params() -> Vec<Param> {
         vec![
             Param {
-                moves: false,
                 name: "lhs".into(),
                 kind: ParamKind::Value,
             },
             Param {
-                moves: false,
                 name: "flag".into(),
                 kind: ParamKind::Property("bool".into()),
             },
             Param {
-                moves: false,
                 name: "rhs".into(),
                 kind: ParamKind::Value,
             },
@@ -573,7 +570,6 @@ mod tests {
         let composed = parsed(
             "bv.sub(bv.zero(), lhs)",
             &[Param {
-                moves: false,
                 name: "lhs".into(),
                 kind: ParamKind::Value,
             }],

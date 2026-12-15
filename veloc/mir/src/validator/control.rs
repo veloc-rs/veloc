@@ -254,8 +254,7 @@ impl Checker<'_> {
             if !dfg.inst(last).is_terminator() {
                 return Err(ValidationError::NoTerminator(block).into());
             }
-            // CFG adjacency is a set of blocks; ownership still visits each
-            // successor occurrence separately, including parallel edges.
+            // Parallel edges share a single CFG adjacency entry.
             let outgoing = &mut self.structure.successors[block.0 as usize];
             outgoing.sort_unstable();
             outgoing.dedup();
@@ -279,7 +278,7 @@ impl Checker<'_> {
             return func.fail(format!("duplicate definition {value}"));
         }
         self.defined[value.0 as usize] = true;
-        super::types::check_type(self.module, data.ty)
+        super::types::check_type(data.ty)
             .map_err(|error| crate::Error::Message(format!("value {value}: {error}")))?;
         Ok(())
     }

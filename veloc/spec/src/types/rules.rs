@@ -10,7 +10,6 @@ type Bindings = BTreeMap<u8, String>;
 fn pattern(p: &Pattern, sets: &Sets) -> String {
     match p {
         Pattern::Property(name, _) => format!("type({name})"),
-        Pattern::Callable => "Callable".into(),
         Pattern::Set(set) => sets.describe(set).into(),
         Pattern::Exact(ty) => ty.clone(),
         Pattern::Bind(var, set) => format!("T{var}: {}", sets.describe(set)),
@@ -78,7 +77,6 @@ fn check_list(
     for (index, p) in patterns.iter().enumerate() {
         let value = format!("{values}[{index}]");
         let condition = match p {
-            Pattern::Callable => format!("{value}.is_callable()"),
             Pattern::Set(set) | Pattern::Property(_, set) => {
                 format!("{}.accepts({value})", sets.reference(set))
             }

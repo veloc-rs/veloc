@@ -65,21 +65,8 @@ struct Call {
     func_id: FuncId,
     args: ValueList,
 }
-struct ClosureNew {
-    func_id: FuncId,
-    captures: ValueList,
-    cleanup: FuncId,
-}
-struct Closure {
-    func_id: FuncId,
-    captures: ValueList,
-}
 struct TailCall {
     func_id: FuncId,
-    args: ValueList,
-}
-struct CallValue {
-    callee: Value,
     args: ValueList,
 }
 struct CallIndirect {

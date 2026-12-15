@@ -337,8 +337,7 @@ impl Reader<'_> {
                 "selection requires one root parameter",
             ));
         };
-        if root.moves
-            || !signature.generics.is_empty()
+        if !signature.generics.is_empty()
             || !matches!(&signature.results, crate::syntax::Results::Fixed(values) if values.is_empty())
         {
             return Err(Error::at(

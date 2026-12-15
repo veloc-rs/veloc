@@ -76,7 +76,6 @@ impl TypeList {
 pub enum Pattern {
     /// A typed property's type; the set permits type-only validation as well.
     Property(String, TypeSet),
-    Callable,
     Set(TypeSet),
     Exact(String),
     Bind(u8, TypeSet),
@@ -188,11 +187,9 @@ pub(crate) enum Traps {
 pub(crate) enum SignatureSource {
     Function(String),
     Signature(String),
-    Value(String),
 }
 
 pub(crate) struct Param {
-    pub moves: bool,
     pub name: String,
     pub kind: ParamKind,
 }
@@ -399,7 +396,6 @@ fn pattern(
             node.offset,
             "unknown type constant or undeclared Type",
         )),
-        Kind::Name(name) if name == "Callable" => Ok(Pattern::Callable),
         Kind::Name(ref name) if types.sets.contains_key(name) => {
             Ok(Pattern::Set(types.set(source, &node)?))
         }

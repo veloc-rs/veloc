@@ -355,10 +355,7 @@ impl<'a> Parser<'a> {
                 if !self.at(TokenKind::LParen) {
                     loop {
                         let param = self.parameter()?;
-                        if param.moves
-                            || param.name == "_"
-                            || generics.insert(param.name, param.ty).is_some()
-                        {
+                        if param.name == "_" || generics.insert(param.name, param.ty).is_some() {
                             return Err(
                                 self.error(param.offset, "invalid or shadowed type parameter")
                             );
@@ -644,7 +641,6 @@ impl<'a> Parser<'a> {
                 Ok(Parameter {
                     offset,
                     name: "self".into(),
-                    moves: false,
                     ty,
                 })
             } else {
@@ -687,19 +683,10 @@ impl<'a> Parser<'a> {
 
     fn parameter(&mut self) -> Result<Parameter, Error> {
         let offset = self.token.offset;
-        let mut name = self.name()?;
-        let moves = name == "move" && !self.at(TokenKind::Colon);
-        if moves {
-            name = self.name()?;
-        }
+        let name = self.name()?;
         self.expect(TokenKind::Colon)?;
         let ty = self.expression(0, Context::Type)?;
-        Ok(Parameter {
-            offset,
-            name,
-            moves,
-            ty,
-        })
+        Ok(Parameter { offset, name, ty })
     }
 
     fn result(&mut self) -> Result<ResultType, Error> {
@@ -747,12 +734,7 @@ impl<'a> Parser<'a> {
                     self.expect(TokenKind::Colon)?;
                     let ty = self.expression(depth + 1, Context::Expr)?;
                     self.expect(TokenKind::RParen)?;
-                    Some(Parameter {
-                        offset,
-                        name,
-                        moves: false,
-                        ty,
-                    })
+                    Some(Parameter { offset, name, ty })
                 } else {
                     None
                 };

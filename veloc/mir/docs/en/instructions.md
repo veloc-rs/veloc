@@ -74,7 +74,7 @@ A declaration such as `import function f(i32) -> i32 notrap` guarantees that
 direct calls and direct tail calls to `f` with valid arguments cannot trap.
 The function may still write memory or run indefinitely.
 `view.may_trap(module.decls())` consults the callee declaration for direct calls.
-It treats indirect calls and `closure-drop` as potentially trapping.
+It treats indirect calls as potentially trapping.
 The `volatile` flag makes a memory access observable and prevents its removal or
 speculative execution. It does not change the result of `may_trap`.
 
@@ -370,6 +370,30 @@ convention uses a suffix such as `(i64) -> i64 cc=system_v` or
   signatures require the declared fixed prefix; extra arguments carry their
   types in SSA. For example, `(ptr, ...) -> i32` declares one fixed parameter.
 - Return type is determined by the function signature
+
+---
+
+#### `FuncAddr` (Function Address)
+
+`func-addr` produces a `ptr` for a declared function. The signature on the
+instruction must match the declaration. `call-indirect` supplies its own
+signature because `ptr` carries no signature information.
+
+```text
+v0: ptr = func-addr inc : (i32) -> i32
+v1: i32 = call-indirect v0(i32(41)) : (i32) -> i32
+```
+
+The interpreter checks the signature against the linked target. Imports
+and their targets share the same opaque function reference.
+
+#### `TailCall` (Direct Tail Call)
+
+`tail-call inc(v0) : (i32) -> i32` terminates the block and sends the result
+directly to the caller. The callee's return types must match the enclosing
+function's return types. The interpreter reuses the call frame and keeps
+borrowed stack storage alive until return. Native code generation requires
+prior lowering of tail calls.
 
 ---
 

@@ -1298,13 +1298,6 @@ impl Checker<'_> {
             if param.name != "self" || owner.is_none() {
                 super::identifier(self.source, param.offset, &param.name)?;
             }
-            if param.moves {
-                return Err(Error::at(
-                    self.source,
-                    param.offset,
-                    "projection parameters are plain immutable values",
-                ));
-            }
             let ty = self.ty(&resolve_self(&param.ty, owner))?;
             let expr = Expr {
                 types: None,

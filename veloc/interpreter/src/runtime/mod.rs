@@ -17,7 +17,7 @@ use veloc_mir::{FuncId, Module};
 pub(crate) struct RuntimeModule {
     /// The original IR module
     ir: alloc::sync::Arc<Module>,
-    /// Local signature IDs remapped into the immutable program type context.
+    /// Local signature IDs remapped into the program-wide signature store.
     signatures: alloc::vec::Vec<veloc_mir::SigId>,
     /// Compiled bytecode functions (None for imports)
     compiled: PrimaryMap<FuncId, Option<Arc<CompiledFunction>>>,

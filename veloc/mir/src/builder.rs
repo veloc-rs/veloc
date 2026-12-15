@@ -19,12 +19,6 @@ impl ModuleBuilder {
         }
     }
 
-    pub fn with_types(types: alloc::sync::Arc<veloc_types::TypeContext>) -> Self {
-        Self {
-            data: Module::with_types(types),
-        }
-    }
-
     pub fn declare_function(
         &mut self,
         name: String,
@@ -42,8 +36,8 @@ impl ModuleBuilder {
         call_conv: CallConv,
     ) -> SigId {
         self.data
-            .types_mut()
-            .intern_signature(&params, &ret, call_conv)
+            .signatures_mut()
+            .intern(&params, &ret, call_conv, false)
     }
 
     pub fn find_function(&self, name: &str) -> Option<FuncId> {

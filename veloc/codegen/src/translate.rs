@@ -43,23 +43,6 @@ impl<'a> IRTranslator<'a> {
     /// Unsupported backend features are still diagnosed during lowering.
     /// 将 IR 模块翻译为 MachineModule
     pub fn translate_module(&self) -> Result<TranslatedModule> {
-        for (_, func) in self.module.functions() {
-            if func.body.is_some_and(|body| {
-                body.dfg()
-                    .values()
-                    .iter()
-                    .any(|(_, value)| value.ty.is_callable())
-            }) || self.module.signatures()[func.decl.signature]
-                .params()
-                .iter()
-                .chain(self.module.signatures()[func.decl.signature].returns())
-                .any(|ty| ty.is_callable())
-            {
-                return Err(Error::message(
-                    "typed callables and tail calls require callable/environment and tail-call lowering before native code generation",
-                ));
-            }
-        }
         match self.layout.pointer_size {
             4 | 8 => {}
             size => {

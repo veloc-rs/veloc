@@ -286,7 +286,7 @@ type Limits = rust("crate::Limits") {
 enum Payload { variants = [Tag(Tag), Number(i64)]; }
 storage Operands { opcode = Code; view = View; reader = Read; writer = Build; register = Cell; attributes = Payload; }
 struct Pair { tag: optional(Tag), right: Cell, high: Cell, left: Cell, low: Cell }
-op Pair(move first: Value<Type::I32>, second: Value<Type::I64>, tag: Tag) -> (low: Value<Type::I32>, high: Value<Type::I64>) {
+op Pair(first: Value<Type::I32>, second: Value<Type::I64>, tag: Tag) -> (low: Value<Type::I32>, high: Value<Type::I64>) {
     storage = Pair { tag: some(tag), right: second, high, left: first, low };
     text = "{first}, {second}, tag={tag.bits}";
     verify(ctx: Limits) {
@@ -548,11 +548,6 @@ fn main() {{
     Handle(&store[id]).validate(&Limits(100)).unwrap();
     let View::Pair(pair) = Handle(&store[id]).view();
     assert_eq!((pair.low, pair.high, pair.left, pair.right, pair.tag.map(|tag| tag.bits)), (10, 20, 30, 40, Some(99)));
-    let mut visited = Vec::new();
-    Handle(&store[id]).try_visit_ownership::<core::convert::Infallible>(|reg, moved| {{
-        visited.push((reg, moved)); Ok(())
-    }}).unwrap();
-    assert_eq!(visited, vec![(30, true), (40, false)]);
     store[id].2[0] = Payload::Tag(Tag {{ bits: 101 }});
     assert_eq!(Handle(&store[id]).validate(&Limits(100)).unwrap_err(), "tag exceeds limit");
     store[id].2[0] = Payload::Tag(Tag {{ bits: 0 }});

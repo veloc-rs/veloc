@@ -173,7 +173,7 @@ plugin framework or additional runtime descriptor is introduced.
   nested syntax is bounded, while flat type sets remain n-ary.
 - `syntax/mod.rs` holds the untyped syntax tree and source offsets.
 - `source.rs` resolves file dependencies and maps diagnostics back to files.
-- `model/` owns operations, structs, metadata, effects and ownership contracts.
+- `model/` owns operations, structs, metadata and effects.
   `model/expr.rs` is the shared typed expression checker, helper expander,
   constant evaluator and Rust emitter. Verification and interface modules
   only adapt it to their respective consumers.
@@ -319,11 +319,9 @@ generators read the logical definitions and call the public inherent methods.
 
 Signature stores are context-local and append-only. Each signature stores its
 parameters and returns in one buffer; the interning index stores only IDs.
-Borrowed interning hits do not allocate a signature. Callable types retain a
-direct signature ID and ownership tag. The interpreter imports each module's
-signature graph once into a program-wide canonical store; runtime comparisons
-use remapped IDs instead of walking nested signatures. Raw IDs from different
-stores must never be compared without remapping or structural comparison.
+Borrowed interning hits do not allocate a signature. The interpreter imports
+each module's signatures into a program-wide store and compares the remapped
+IDs. IDs from different stores must be remapped before comparison.
 
 Semantic specialization enumerates logical element kinds and shape domains,
 then emits Rust const predicates over those candidates. Unsupported semantic
@@ -352,7 +350,6 @@ type Signature = rust("veloc_types::Signature") {
     trait: rust("crate::type_methods::SignatureInfo"),
     fn params(&self) -> sequence(Type);
     fn returns(&self) -> sequence(Type);
-    fn types(&self) -> sequence(Type);
 }
 type VerifyContext = rust("crate::host::VerifyContext") {
     trait: rust("crate::type_methods::VerifyContextInfo"),
@@ -390,7 +387,7 @@ Read-only determinism is a trusted implementation contract: `&self` alone cannot
 prove the absence of interior mutation. Only declared const methods may appear
 in static contracts. Rust evaluates those calls when compiling generated code.
 
-### Validation and ownership contracts
+### Validation contracts
 
 `verify` blocks compile to direct Rust checks at the explicit validation phase.
 They do not run in builders and are not interpreted at runtime. The same
@@ -405,10 +402,9 @@ verify(ctx: VerifyContext) {
 }
 ```
 
-`ctx.function_signature` resolves a `FuncId` directly to a borrowed signature;
-`ty.signature()` extracts a callable's `SigId` without consulting context, and
-`ctx.signature(id)` resolves it. Signature views expose their own parameter,
-return and combined type slices. `let` evaluates once in source order and can
+`ctx.function_signature` resolves a `FuncId` to a borrowed signature.
+`ctx.signature(id)` resolves a `SigId`. Signature views expose their parameter
+and return type slices. `let` evaluates once in source order and can
 be reused by subsequent checks; names cannot shadow existing bindings. A failing
 `?` in a binding reports `cannot evaluate binding '<name>'` (with backticks in
 the actual diagnostic). A failing `?` inside `require` uses that check's message.
@@ -420,13 +416,6 @@ Layout constraints describe auxiliary operands such as masks independently of
 the underlying opcode. A signature-selected call's argument/result checks and a
 `table(cases, default)` mapping's required default are derived automatically.
 
-`move operand: Type` or `move args: sequence(Value)` marks a non-edge parameter as
-transferring ownership. Unmarked inputs cannot consume owned values. Successor arguments
-transfer on their own mutually exclusive edges; non-edge inputs execute once
-before the branch. `ABORT` marks an abnormal exit that need not transfer remaining
-owned values and requires `TERMINATOR`. The generated operand visitor feeds one
-shared CFG dataflow analysis: it contains no opcode whitelist. Control lowering
-interfaces describe execution, not an implicit ownership contract.
 Operations declare trap behavior with `traps` and mark terminators in metadata.
 
 ## Comparison predicates
@@ -478,9 +467,8 @@ the shared `Type` encoding is configured in defs.
 
 ## Shared type representation
 
-`Type` is an eight-byte tagged value. Scalars and vectors use a compact u16
-payload; callables use a disjoint ownership tag and a context-local signature
-ID. Scalar codes, masks, shifts, construction and decoding live together in Rust.
+`Type` encodes a scalar or vector in a single u16. Scalar codes, masks,
+shifts, construction and decoding live together in Rust.
 Invalid or reserved raw encodings are rejected.
 
 Defs declare logical scalar domains, aliases and exact type sets. Scalar and
@@ -490,24 +478,14 @@ Custom aliases generate module constants. Standard classification and
 representation remain in Rust. Ordinary `encoding` declarations describe defs-owned packed
 data, not `Type` or the shared memory contracts.
 
-Callable operations use ordinary signatures, `move` parameters, `verify`
-predicates and explicit effects. Direct calls declare `traps = callee(func_id);`
-and indirect calls declare `traps = possible;`. Tail calls also declare `control = terminator;`. Backends lower instruction views directly.
-The interpreter's callable lowering returns executable `ControlSite` data and
-records live roots at those operations and ordinary calls. Native lowering retains
-callable type guards and explicitly rejects unsupported tail-call instructions.
-Global signature/ownership dataflow remains a shared validator algorithm. The
-`Callable` type pattern and `apply(callee, args)` text projection require no
-opcode-specific parser switch. `signature: callable(callee)` selects the signature
-from the SSA value's type, derives argument/result validation and infers the
-results of an ordinary `call-value`. Tail calls instead require their answer to
-match the enclosing function. See [the MIR callable contract](../mir/docs/callables.md)
-for ownership, dropping and interpreter behavior.
+Direct calls use `traps = callee(func_id);` and indirect calls use
+`traps = possible;`. A direct tail call is a terminator whose result types
+must match those of the enclosing function. The interpreter executes it
+by replacing the current frame. Native code generation requires tail calls
+to be lowered first.
 
-Signature sources exist only in the generator. Result inference directly reads
-the declared function, signature ID or callable type; it does not construct call
-metadata or validate arguments. `Opcode::has_signature()` classifies operations
-with such a declaration without unpacking their operands. Invalid source handles
+Signature sources exist only in the generator. Result inference reads the
+declared function or explicit signature ID. Invalid source handles
 still report inference errors; complete type validation remains a separate stage.
 
 ## Types and type sets
@@ -770,12 +748,10 @@ Even `memory(none)` alone permits releasing an existing allocation. A `nofree`
 function may release its own temporary allocations. Direct calls use the callee's
 declaration.
 
-### Ownership transfer
-
-Ownership transfer is attached to the logical parameter:
+### Call operands
 
 ```text
-op Call(func_id: FuncId, move args: sequence(Value)) -> signature {
+op Call(func_id: FuncId, args: sequence(Value)) -> signature {
     traps = callee(func_id);
     memory = callee(func_id);
     mnemonic = "call";
@@ -784,10 +760,6 @@ op Call(func_id: FuncId, move args: sequence(Value)) -> signature {
     text = "{func_id}({args}) : {function(func_id)}";
 }
 ```
-
-`move` consumes owned values; ordinary scalar, pointer and reusable callable
-values remain duplicable. Properties cannot move. Successor arguments transfer
-on the selected edge, without a separate annotation. There is no `moves` list.
 
 SSA operands explicitly use `Value<T>` in the operation signature. Result names are
 optional: a single result is `-> Value<T>`, multiple results are `-> (Value<T>, Value<Type::BOOL>)`, and
@@ -815,8 +787,7 @@ Variable-length SSA groups use `args: sequence(Value)`; one successor uses
 `dest: successor`, and a successor group uses `cases: successors`. Empty input
 and result lists are `()`; signature-selected results use `-> signature`.
 The sequence element must be an imported Rust-bound type declared with
-`field: operand`; its spelling is not special. `move args: sequence(Value)`
-transfers each element. Sequence storage remains the existing compact operand
+`field: operand`. Sequence storage remains the existing compact operand
 list, not a newly allocated Rust collection. The old bare `values` parameter
 keyword is not accepted. Storage declarations such as `values(2)` describe
 fixed-size physical fields and are separate from operation parameter types.
@@ -926,7 +897,7 @@ Builders, direct views and the optional structural validator share the checked
 projection. Neither construction nor views automatically run validation.
 Both storage backends normalize logical input reads into `model/access.rs`.
 Arrays, optional fields, pools and branch-table projections are resolved once.
-Constraint, ownership, text-printing and result-type consumers use these
+Constraint, text-printing and result-type consumers use these
 logical paths rather than reinterpreting storage bindings. Query generation
 shares one loop with host-specific dispatch/read setup.
 
@@ -1253,10 +1224,9 @@ For example, strided loads use:
 text: "{.mem.flags} {ptr}, stride={stride}, offset={mem.offset}[, mask={mem.mask}][, evl={mem.evl}]"
 ```
 
-Calls use `{func_id}({args}) : {function(func_id)}` for direct functions,
-`{ptr}({args}) : {sig_id}` for explicit signatures, and `{callee}({args})`
-for callable values. The function signature projection reuses the referenced
-function's signature, without adding a property to instruction storage.
+Calls use `{func_id}({args}) : {function(func_id)}` for direct functions
+and `{ptr}({args}) : {sig_id}` for indirect calls. The function signature
+projection reuses the referenced function's signature.
 The parser checks that the textual declaration agrees with the function symbol;
 the validator checks argument and result types.
 
@@ -1481,9 +1451,7 @@ edge without changing parallel edges. Writing it back updates operand references
 CFG adjacency is derived from the final instruction and unchanged targets
 retain their predecessor relations. Sealing is SSA-builder-local state, not a
 property of finished blocks. Validation checks structure before type projections,
-then CFG consistency and entry-reachable dominance. The callable migration
-contract and its implementation status are documented in
-[callables.md](../mir/docs/callables.md).
+then CFG consistency and entry-reachable dominance.
 
 Simplification uses a deduplicated worklist of affected definitions and users
 instead of repeatedly scanning the whole function. Multi-result constant

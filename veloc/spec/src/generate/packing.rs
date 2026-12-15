@@ -111,7 +111,6 @@ fn alternate(op: &Op, alt: &LayoutAlternative, source: &str) -> Result<Op, Error
             ),
         };
         params.push(Param {
-            moves: false,
             name: field.name.clone(),
             kind,
         });
@@ -233,9 +232,6 @@ pub(crate) fn builder(
         let signature = match source {
             SignatureSource::Function(param) => format!("self.decls[{param}].signature"),
             SignatureSource::Signature(param) => param.clone(),
-            SignatureSource::Value(param) => format!(
-                "self.value_type({param}).as_callable().expect(\"call requires a callable value\").0"
-            ),
         };
         // Borrow the external signature table, not the cursor, so insertion can
         // mutably borrow the editor without copying the return type slice.

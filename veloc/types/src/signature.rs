@@ -61,10 +61,6 @@ impl Signature {
     pub fn returns(&self) -> &[Type] {
         &self.types[self.params as usize..]
     }
-    #[inline]
-    pub fn types(&self) -> &[Type] {
-        &self.types
-    }
 
     pub fn new(
         params: impl AsRef<[Type]>,
@@ -140,6 +136,15 @@ impl Signatures {
             .map(|(i, sig)| (SigId(i as u32), sig))
     }
 
+    /// Map each source ID to the equivalent signature in this store.
+    pub fn import(&mut self, source: &Self) -> Vec<SigId> {
+        source
+            .entries
+            .iter()
+            .map(|sig| self.intern(sig.params(), sig.returns(), sig.call_conv, sig.variadic))
+            .collect()
+    }
+
     fn find(
         &self,
         hash: u64,
@@ -167,7 +172,7 @@ impl Signatures {
         id
     }
     /// Transfer an already constructed signature without cloning its payload.
-    pub(crate) fn insert(&mut self, signature: Signature) -> SigId {
+    pub fn insert(&mut self, signature: Signature) -> SigId {
         let hash = self.hasher.hash_one(&signature);
         self.find(
             hash,
@@ -180,7 +185,7 @@ impl Signatures {
     }
 
     /// Probe borrowed slices first: a hit does not allocate a signature.
-    pub(crate) fn intern(
+    pub fn intern(
         &mut self,
         params: &[Type],
         returns: &[Type],
@@ -196,98 +201,10 @@ impl Signatures {
                 )
             })
     }
-
-    /// Remap another context once. Nested signatures are interned before users,
-    /// so subsequent comparisons in this context are comparisons of IDs.
-    /// Validate the graph before appending anything to the destination.
-    pub(crate) fn import(&mut self, source: &Self) -> Result<Vec<SigId>, SignatureError> {
-        let order = source.dependency_order()?;
-        let mut ids = alloc::vec![SigId(u32::MAX); source.len()];
-        let mut types = Vec::new();
-        for id in order {
-            let sig = &source[id];
-            let has_references = sig.types().iter().any(|ty| ty.is_callable());
-            let imported = if has_references {
-                types.clear();
-                types.extend(sig.types().iter().map(|ty| match ty.as_callable() {
-                    Some((id, kind)) => Type::callable(ids[id.0 as usize], kind),
-                    None => *ty,
-                }));
-                let (params, returns) = types.split_at(sig.params().len());
-                self.intern(params, returns, sig.call_conv, sig.variadic)
-            } else {
-                self.intern(sig.params(), sig.returns(), sig.call_conv, sig.variadic)
-            };
-            ids[id.0 as usize] = imported;
-        }
-        Ok(ids)
-    }
 }
 impl Index<SigId> for Signatures {
     type Output = Signature;
     fn index(&self, id: SigId) -> &Self::Output {
         &self.entries[id.0 as usize]
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SignatureError {
-    Unknown { source: SigId, target: SigId },
-    Cycle { source: SigId, target: SigId },
-}
-impl fmt::Display for SignatureError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Unknown { source, target } => write!(
-                f,
-                "signature {source} references unknown signature {target}"
-            ),
-            Self::Cycle { source, target } => write!(
-                f,
-                "signature {source} references active signature {target}: recursive callable signature requires an explicit recursive type"
-            ),
-        }
-    }
-}
-impl core::error::Error for SignatureError {}
-
-impl Signatures {
-    /// Postorder without Rust recursion, including forward references.
-    pub fn dependency_order(&self) -> Result<Vec<SigId>, SignatureError> {
-        let mut marks = alloc::vec![0u8; self.len()];
-        let mut order = Vec::with_capacity(self.len());
-        let mut stack = Vec::new();
-        for (root, _) in self.iter() {
-            if marks[root.0 as usize] != 0 {
-                continue;
-            }
-            marks[root.0 as usize] = 1;
-            stack.push((root, 0));
-            while let Some((id, next)) = stack.last_mut() {
-                let source = *id;
-                let Some(ty) = self[source].types().get(*next) else {
-                    marks[source.0 as usize] = 2;
-                    order.push(source);
-                    stack.pop();
-                    continue;
-                };
-                *next += 1;
-                let Some((target, _)) = ty.as_callable() else {
-                    continue;
-                };
-                let Some(mark) = marks.get_mut(target.0 as usize) else {
-                    return Err(SignatureError::Unknown { source, target });
-                };
-                match *mark {
-                    0 => {
-                        *mark = 1;
-                        stack.push((target, 0));
-                    }
-                    1 => return Err(SignatureError::Cycle { source, target }),
-                    _ => {}
-                }
-            }
-        }
-        Ok(order)
     }
 }

@@ -1,4 +1,4 @@
-//! MIR validation: module types, instruction contracts, SSA and ownership.
+//! MIR validation: module types, instruction contracts and SSA.
 use crate::host::VerifyContext;
 use crate::inst::Inst;
 use crate::{Block, FunctionRef, InstView, Module, Opcode, Result, Successor, Type, Value};
@@ -7,7 +7,6 @@ use core::fmt;
 use smallvec::SmallVec;
 
 mod control;
-mod ownership;
 mod types;
 
 include!(concat!(env!("OUT_DIR"), "/validation.rs"));
@@ -67,8 +66,7 @@ impl FunctionRef<'_> {
                 self.validate_inst(module, inst, &context)?;
             }
         }
-        structure.check_ssa(self)?;
-        ownership::validate(self)
+        structure.check_ssa(self)
     }
 
     fn validate_inst(

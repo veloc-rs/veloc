@@ -90,9 +90,6 @@ impl<'a> InstPrinter<'a> {
         write!(f, "  {:4}  {:20}", pc, format!("{opcode:?}").to_lowercase())?;
 
         match inst {
-            DecodedInstruction::Control { site } => {
-                write!(f, " {:?}", self.data_section.controls[site as usize])
-            }
             // Constants
             DecodedInstruction::Iconst { dst, imm64 } => {
                 write!(f, " {}, 0x{:x}", dst, imm64)
@@ -429,6 +426,20 @@ impl<'a> InstPrinter<'a> {
             }
 
             // Call operations
+            DecodedInstruction::FuncAddr { dst, func_id } => write!(f, " {dst}, func={func_id}"),
+            DecodedInstruction::TailCall {
+                func_id,
+                data_offset,
+                num_args,
+            } => {
+                write!(f, " func={func_id} args=")?;
+                fmt_reg_list(
+                    f,
+                    self.data_section,
+                    data_offset as usize,
+                    num_args as usize,
+                )
+            }
             DecodedInstruction::Call {
                 func_id,
                 data_offset,

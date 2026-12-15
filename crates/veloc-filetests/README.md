@@ -7,7 +7,7 @@ cargo test -p veloc-filetests -p veloc-test-mir
 cargo test -p veloc-filetests --test files opgen/
 cargo test -p veloc-filetests --test opgen
 cargo test -p veloc-filetests --test opgen contracts::
-cargo test -p veloc-filetests --test files mir/callables.mir
+cargo test -p veloc-filetests --test files mir/call-signatures.mir
 cargo test -p veloc-filetests --test files optimizer/simplify
 cargo test --workspace
 ```
@@ -68,12 +68,6 @@ accepted as modeled traps. In particular, interpreter integer division by zero
 currently panics, so division-trap coverage remains in semantic execution and
 optimization-preservation tests rather than being treated as a passing runtime
 trap test here.
-
-`mir/callables.mir` covers ordinary typed calls with SSA results, repeated local
-and shared calls, owned call/drop rules, and explicit tail transfers. Its runtime
-cases compare behavior before and after O1; round-trip and rejection cases check
-the inferred callable signature and ownership diagnostics. The model and current
-backend limits are described in [the callable documentation](../../veloc/mir/docs/callables.md).
 
 ## Test organization
 

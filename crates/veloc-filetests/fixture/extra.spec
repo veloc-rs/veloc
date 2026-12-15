@@ -24,27 +24,6 @@ op VectorLiteral(data: VectorConst) -> Value<type(data)> {
     }
 }
 
-op Rebind(move value: Value<Callable>) -> (result: Value<Callable>) {
-    memory = all;
-    mnemonic = "rebind"; storage = Unary { arg: value };
-
-    verify {
-        require(value.ty() == result, "rebind type mismatch");
-    }
-}
-struct MoveBranch {
-    value: Value,
-    dest: Successor,
-}
-op MoveBranch(move value: Value<Callable>, dest: successor) -> () {
-    control = terminator;
-    memory = all;
-    mnemonic = "move-branch"; storage = MoveBranch { value, dest };
-}
-op Observe(value: Value<Callable>) -> () {
-    memory = all;
-mnemonic = "observe"; storage = Unary { arg: value }; }
-
 struct FunctionOperand {
     target: FuncId,
 }

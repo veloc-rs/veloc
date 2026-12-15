@@ -77,7 +77,6 @@ fn relative_byte_offset(source_pc: usize, target_pc: u32) -> i64 {
 /// For Jump targets, they are stored in a separate Vec<JumpTarget>
 #[derive(Debug, Clone, Default)]
 pub struct DataSection {
-    pub controls: Vec<ControlSite>,
     /// Register lists stored as Reg (counts are encoded in instructions)
     pub regs: Vec<Reg>,
     /// Jump targets with relative offsets and register moves
@@ -87,7 +86,6 @@ pub struct DataSection {
 impl DataSection {
     pub fn new() -> Self {
         Self {
-            controls: Vec::new(),
             regs: Vec::new(),
             jump_targets: Vec::new(),
         }
@@ -145,38 +143,6 @@ impl DataSection {
     }
 }
 
-#[derive(Debug, Clone)]
-pub(crate) enum ControlSite {
-    Create {
-        dst: Reg,
-        function: FuncId,
-        cleanup: Option<FuncId>,
-        ty: Type,
-        captures: Vec<Reg>,
-        /// Shared by all environments created at this site; only these slots
-        /// contain callable handles and need tracing.
-        references: alloc::sync::Arc<[usize]>,
-    },
-    TailCall {
-        function: FuncId,
-        args: Vec<Reg>,
-    },
-    TailCallValue {
-        callee: Reg,
-        ty: Type,
-        args: Vec<Reg>,
-    },
-    Call {
-        callee: Reg,
-        ty: Type,
-        args: Vec<Reg>,
-        results: Vec<Reg>,
-    },
-    Drop {
-        callee: Reg,
-    },
-}
-
 pub struct CompiledFunction {
     pub(crate) module_id: ModuleId,
     pub(crate) func_id: FuncId,
@@ -187,7 +153,6 @@ pub struct CompiledFunction {
     pub(crate) stack_align: usize,
     pub(crate) param_indices: Vec<Reg>,
     pub(crate) register_count: usize,
-    pub(crate) roots: alloc::collections::BTreeMap<usize, Vec<Reg>>,
 }
 
 struct ValueMapper {
@@ -333,9 +298,6 @@ fn can_fuse_operand(func: &FuncBody, user_inst: Inst, val: Value) -> bool {
 }
 
 struct Compiler<'a> {
-    callable_values: Vec<Value>,
-    liveness: &'a veloc_analyzer::Liveness,
-    roots: alloc::collections::BTreeMap<usize, Vec<Reg>>,
     func: &'a FuncBody,
     mapper: ValueMapper,
     fused: Option<Value>,
@@ -351,22 +313,8 @@ struct Compiler<'a> {
 }
 
 impl<'a> Compiler<'a> {
-    fn new(
-        func: &'a FuncBody,
-        mapper: ValueMapper,
-        liveness: &'a veloc_analyzer::Liveness,
-        stack: StackLayout,
-    ) -> Self {
+    fn new(func: &'a FuncBody, mapper: ValueMapper, stack: StackLayout) -> Self {
         Self {
-            callable_values: func
-                .dfg()
-                .values()
-                .iter()
-                .filter(|(_, data)| data.ty.is_callable())
-                .map(|(value, _)| value)
-                .collect(),
-            liveness,
-            roots: alloc::collections::BTreeMap::new(),
             func,
             mapper,
             fused: None,
@@ -1153,7 +1101,6 @@ impl<'a> Compiler<'a> {
         }
 
         CompiledFunction {
-            roots: self.roots,
             module_id,
             func_id,
             code: self.code,
@@ -1181,7 +1128,7 @@ pub(crate) fn compile_function(
         if ty == Type::INVALID && func.dfg().use_empty(value) {
             continue;
         }
-        if !ty.is_scalar() && !ty.is_callable() {
+        if !ty.is_scalar() {
             return Err(crate::Error::UnsupportedValueType {
                 module: module_id,
                 func: func_id,
@@ -1196,7 +1143,7 @@ pub(crate) fn compile_function(
     let liveness = analyze_liveness(func);
 
     let mapper = ValueMapper::new(func, &liveness.intervals);
-    let mut compiler = Compiler::new(func, mapper, &liveness, stack);
+    let mut compiler = Compiler::new(func, mapper, stack);
 
     compiler
         .apply_rpo(&rpo)
@@ -1236,84 +1183,6 @@ impl<'a> Compiler<'a> {
             }
         }
         Ok(())
-    }
-
-    fn closure_site(
-        &self,
-        inst: Inst,
-        function: FuncId,
-        captures: &[Value],
-        cleanup: Option<FuncId>,
-    ) -> ControlSite {
-        let value = self.func.dfg().first_result(inst).unwrap();
-        ControlSite::Create {
-            dst: self.mapper.reg(value),
-            function,
-            cleanup,
-            ty: self.func.dfg().value_type(value),
-            captures: captures.iter().map(|v| self.mapper.reg(*v)).collect(),
-            references: captures
-                .iter()
-                .enumerate()
-                .filter_map(|(i, v)| self.func.dfg().value_type(*v).is_callable().then_some(i))
-                .collect(),
-        }
-    }
-
-    fn lower_callable(&self, inst: Inst, idata: &InstView<'_>) -> Option<ControlSite> {
-        let regs = |values: &[Value]| {
-            values
-                .iter()
-                .map(|v| self.mapper.reg(*v))
-                .collect::<Vec<_>>()
-        };
-        Some(match idata {
-            InstView::ClosureNew {
-                func_id,
-                captures,
-                cleanup,
-                ..
-            } => self.closure_site(inst, *func_id, captures, Some(*cleanup)),
-            InstView::Closure {
-                opcode: IrOpcode::ClosureLocal | IrOpcode::ClosureShared,
-                func_id,
-                captures,
-                ..
-            } => self.closure_site(inst, *func_id, captures, None),
-            InstView::TailCall { func_id, args, .. } => ControlSite::TailCall {
-                function: *func_id,
-                args: regs(args),
-            },
-            InstView::CallValue {
-                opcode: IrOpcode::TailCallValue,
-                callee,
-                args,
-                ..
-            } => ControlSite::TailCallValue {
-                callee: self.mapper.reg(*callee),
-                ty: self.func.dfg().value_type(*callee),
-                args: regs(args),
-            },
-            InstView::CallValue {
-                opcode: IrOpcode::CallValue,
-                callee,
-                args,
-                ..
-            } => ControlSite::Call {
-                callee: self.mapper.reg(*callee),
-                ty: self.func.dfg().value_type(*callee),
-                args: regs(args),
-                results: regs(self.func.dfg().inst_results(inst)),
-            },
-            InstView::Unary {
-                opcode: IrOpcode::ClosureDrop,
-                arg,
-                ..
-            } => ControlSite::Drop {
-                callee: self.mapper.reg(*arg),
-            },
-            _ => return None,
-        })
     }
 
     /// Direct stack bytecode bypasses the generic memory handler.
@@ -1372,31 +1241,6 @@ impl<'a> Compiler<'a> {
             loaded.push(value);
         }
         let idata = &self.func.dfg().inst(inst);
-        let site = self.lower_callable(inst, idata);
-
-        // Callable runtime operations and ordinary calls keep the same live roots.
-        if !self.callable_values.is_empty() && (site.is_some() || idata.opcode().has_signature()) {
-            let pc = self.liveness.inst_pcs[inst];
-            let roots = self
-                .callable_values
-                .iter()
-                .filter(|v| {
-                    self.liveness.intervals[**v]
-                        .ranges
-                        .iter()
-                        .any(|r| r.start <= pc && pc < r.end)
-                })
-                .map(|v| self.mapper.reg(*v))
-                .collect();
-            self.roots.insert(self.code.len(), roots);
-        }
-        if let Some(site) = site {
-            let site_id = self.data_section.controls.len() as u32;
-            self.data_section.controls.push(site);
-            emit::Control(&mut self.code, site_id);
-            return Some(());
-        }
-
         match idata {
             InstView::Binary { opcode, args, .. } => self.emit_binary(inst, *opcode, args)?,
             InstView::IntCompare { kind, args, .. } => self.emit_icmp(inst, *kind, args)?,
@@ -1446,6 +1290,16 @@ impl<'a> Compiler<'a> {
                 let res = self.func.dfg().first_result(inst).unwrap();
                 let dst = self.mapper.reg(res);
                 emit::RegMove(&mut self.code, dst, arg_reg);
+            }
+            InstView::FuncAddr { func_id } => {
+                let dst = self.mapper.reg(dfg.first_result(inst).unwrap());
+                emit::FuncAddr(&mut self.code, dst, func_id.as_u32());
+            }
+            InstView::TailCall { func_id, args, .. } => {
+                let count = u16::try_from(args.len()).ok()?;
+                let regs: SmallVec<[Reg; 4]> = args.iter().map(|&v| self.mapper.reg(v)).collect();
+                let offset = self.data_section.add_call_data(&[], &regs);
+                emit::TailCall(&mut self.code, count, func_id.as_u32(), offset);
             }
             InstView::Call { func_id, args, .. } => self.emit_call(inst, *func_id, *args),
             InstView::CallIndirect {

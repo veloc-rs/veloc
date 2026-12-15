@@ -410,27 +410,13 @@ op Load(ptr: Value<Type::PTR>, offset: u32, flags: MemFlags) -> (result: Value<A
 
 // ----- control/invalid-control-effect
 // run: opgen-error
-// check: expected terminator or abort
+// check: expected call, terminator or abort
 struct Apply { cont: Value, args: ValueList, }
-op Apply(cont: Value<Callable>, args: sequence(Value)) -> () {
+op Apply(cont: Value<Type::PTR>, args: sequence(Value)) -> () {
     traps = possible;
     memory = all;
     mnemonic = "apply"; storage = Apply { cont, args };
-    control = tail_call_value(cont, args);
-}
-
-// ----- control/structural-type-name-cannot-be-shadowed
-// run: opgen-error
-// check: Callable is a reserved structural type name
-typeset Callable = Type::I32;
-
-// ----- control/move-contract-rejects-properties
-// run: opgen-error
-// check: move requires a value operand
-struct Take { function: FuncId, }
-op Take(move function: FuncId) -> () {
-    memory = all;
-    mnemonic = "take"; storage = Take { function: function };
+    control = invalid;
 }
 
 // ----- control/abort-is-an-exit-contract
@@ -466,10 +452,10 @@ op Check(n: u32) -> () {
 // ----- signatures/sequence-reference-policy
 // run: opgen
 // check: SequenceArgs
-// check: visit(value, true)?;
+// check: args: &'a [Value]
 type Ref = rust("crate::Value") { field = operand; }
 struct SequenceArgs { args: ValueList, }
-op Consume(move args: sequence(Ref)) -> () {
+op Consume(args: sequence(Ref)) -> () {
     mnemonic = "consume"; storage = SequenceArgs { args };
 }
 

@@ -4,67 +4,7 @@ import "formats.spec";
 // Storage mappings preserve the current compact MIR layout and SSA traversal order.
 // Structural constraints compile to direct checks, not a runtime rule list.
 
-// First-class callable values. Captures bind a prefix of the function parameters;
-// the resulting callable signature describes the remaining inputs and answer.
-// Allocation/ownership are effects: these operations are not arithmetic CSE/DCE.
-op ClosureNew(func_id: FuncId, move captures: sequence(Value), cleanup: FuncId) -> (result: Value<Callable>) {
-    memory = all;
-    mnemonic = "closure-new";
-    storage = ClosureNew { func_id, captures, cleanup };
-    text = "{func_id}({captures}) : {function(func_id)}, {cleanup}";
-
-    verify(ctx: VerifyContext) {
-        let func = ctx.function_signature(func_id)?;
-        let sig = ctx.signature(result.signature()?)?;
-        let cleanup_sig = ctx.function_signature(cleanup)?;
-        require(func.is_variadic() == sig.is_variadic(), "callable variadic signature mismatch");
-        require(!cleanup_sig.is_variadic(), "cleanup must have a fixed signature");
-        require(result.is_owned(), "callable ownership kind mismatch");
-        require(func.same_call_conv(sig), "callable calling convention mismatch");
-        require(matches_types(captures, prefix(func.params(), len(captures))), "capture parameter type mismatch");
-        require(suffix(func.params(), len(captures)) == sig.params() && func.returns() == sig.returns(), "callable inputs or answer do not match the unbound function signature");
-        require(all(captures, |v| !v.ty().is_local() && !v.ty().is_ptr()), "capture would escape a borrow or duplicate an owned environment");
-        require(cleanup_sig.params() == prefix(func.params(), len(captures)) && len(cleanup_sig.returns()) == 0, "cleanup must consume the captured parameters and return void");
-    }
-}
-
-op ClosureLocal(func_id: FuncId, captures: sequence(Value)) -> (result: Value<Callable>) {
-    memory = all;
-    mnemonic = "closure-local";
-    storage = Closure { func_id, captures };
-    text = "{func_id}({captures}) : {function(func_id)}";
-
-    verify(ctx: VerifyContext) {
-        let func = ctx.function_signature(func_id)?;
-        let sig = ctx.signature(result.signature()?)?;
-        require(result.is_local(), "callable ownership kind mismatch");
-        require(func.same_call_conv(sig), "callable calling convention mismatch");
-        require(func.is_variadic() == sig.is_variadic(), "callable variadic signature mismatch");
-        require(matches_types(captures, prefix(func.params(), len(captures))), "capture parameter type mismatch");
-        require(suffix(func.params(), len(captures)) == sig.params() && func.returns() == sig.returns(), "callable inputs or answer do not match the unbound function signature");
-        require(all(captures, |v| !v.ty().is_owned()), "capture would escape a borrow or duplicate an owned environment");
-    }
-}
-
-op ClosureShared(func_id: FuncId, captures: sequence(Value)) -> (result: Value<Callable>) {
-    memory = all;
-    mnemonic = "closure-shared";
-    storage = Closure { func_id, captures };
-    text = "{func_id}({captures}) : {function(func_id)}";
-
-    verify(ctx: VerifyContext) {
-        let func = ctx.function_signature(func_id)?;
-        let sig = ctx.signature(result.signature()?)?;
-        require(result.is_shared(), "callable ownership kind mismatch");
-        require(func.same_call_conv(sig), "callable calling convention mismatch");
-        require(func.is_variadic() == sig.is_variadic(), "callable variadic signature mismatch");
-        require(matches_types(captures, prefix(func.params(), len(captures))), "capture parameter type mismatch");
-        require(suffix(func.params(), len(captures)) == sig.params() && func.returns() == sig.returns(), "callable inputs or answer do not match the unbound function signature");
-        require(all(captures, |v| (v.ty().is_compact() && !v.ty().is_ptr()) || v.ty().is_shared()), "capture would escape a borrow or duplicate an owned environment");
-    }
-}
-
-op TailCall(func_id: FuncId, move args: sequence(Value)) -> () {
+op TailCall(func_id: FuncId, args: sequence(Value)) -> () {
     traps = callee(func_id);
     memory = callee(func_id);
     control = terminator;
@@ -77,42 +17,6 @@ op TailCall(func_id: FuncId, move args: sequence(Value)) -> () {
         require(len(args) >= len(func.params()) && (func.is_variadic() || len(args) == len(func.params())), "tail-call argument count mismatch");
         require(matches_types(prefix(args, len(func.params())), func.params()), "tail-call parameter type mismatch");
         require(func.returns() == ctx.current_signature()?.returns(), "tail-call answer type mismatch");
-    }
-}
-
-op TailCallValue(move callee: Value<Callable>, move args: sequence(Value)) -> () {
-    traps = possible;
-    memory = all;
-    control = terminator;
-    mnemonic = "tail-call-value";
-    storage = CallValue { callee, args };
-    text = "{callee}({args})";
-
-    verify(ctx: VerifyContext) {
-        let callee_sig = ctx.signature(callee.ty().signature()?)?;
-        require(len(args) >= len(callee_sig.params()) && (callee_sig.is_variadic() || len(args) == len(callee_sig.params())), "tail-call-value argument count mismatch");
-        require(matches_types(prefix(args, len(callee_sig.params())), callee_sig.params()), "tail-call-value parameter type mismatch");
-        require(callee_sig.returns() == ctx.current_signature()?.returns(), "tail-call-value answer type mismatch");
-    }
-}
-
-op CallValue(move callee: Value<Callable>, move args: sequence(Value)) -> signature {
-    traps = possible;
-    memory = all;
-    mnemonic = "call-value";
-    storage = CallValue { callee, args };
-    signature = callable(callee);
-    text = "{callee}({args})";
-}
-
-op ClosureDrop(move callee: Value<Callable>) -> () {
-    traps = possible;
-    memory = all;
-    mnemonic = "closure-drop";
-    storage = Unary { arg: callee };
-
-    verify {
-        require(callee.ty().is_owned(), "only an owned one-shot callable can be dropped");
     }
 }
 
@@ -549,7 +453,7 @@ op PtrIndex(ptr: Value<Type::PTR>, index: Value<ScalarInteger>, imm: PtrIndexImm
     }
 }
 
-op Call(func_id: FuncId, move args: sequence(Value)) -> signature {
+op Call(func_id: FuncId, args: sequence(Value)) -> signature {
     traps = callee(func_id);
     memory = callee(func_id);
     mnemonic = "call";
@@ -558,22 +462,16 @@ op Call(func_id: FuncId, move args: sequence(Value)) -> signature {
     text = "{func_id}({args}) : {function(func_id)}";
 }
 
-
-op CallIndirect(sig_id: SigId, ptr: Value<Type::PTR>, move args: sequence(Value)) -> signature {
+op CallIndirect(sig_id: SigId, ptr: Value<Type::PTR>, args: sequence(Value)) -> signature {
     traps = possible;
     memory = all;
     mnemonic = "call-indirect";
     storage = CallIndirect { ptr, args, sig_id };
     signature = sig_id;
     text = "{ptr}({args}) : {sig_id}";
-
-    verify(ctx: VerifyContext) {
-        let sig = ctx.signature(sig_id)?;
-        require(all(sig.types(), |t| !t.is_callable()), "indirect and intrinsic callable calls require an ownership-aware callable type");
-    }
 }
 
-op CallIntrinsic(intrinsic: Intrinsic, sig_id: SigId, move args: sequence(Value)) -> signature {
+op CallIntrinsic(intrinsic: Intrinsic, sig_id: SigId, args: sequence(Value)) -> signature {
     traps = possible;
     memory = all;
     mnemonic = "call-intrinsic";
@@ -584,7 +482,6 @@ op CallIntrinsic(intrinsic: Intrinsic, sig_id: SigId, move args: sequence(Value)
     verify(ctx: VerifyContext) {
         let sig = ctx.signature(sig_id)?;
         require(!sig.is_variadic(), "intrinsic calls require a fixed signature");
-        require(all(sig.types(), |t| !t.is_callable()), "indirect and intrinsic callable calls require an ownership-aware callable type");
     }
 }
 
@@ -606,7 +503,7 @@ op BrTable(index: Value<Type::I32>, cases: successors, default: successor) -> ()
     storage = BrTable { index, table: table(cases, default) };
 }
 
-op Return(move values: sequence(Value)) -> () {
+op Return(values: sequence(Value)) -> () {
     control = terminator;
     mnemonic = "return";
     storage = Return { values };

@@ -16,7 +16,6 @@ use veloc_mir::{FuncId, Module, ModuleId};
 
 /// Main program structure managing all modules and host functions
 pub struct Program {
-    pub(crate) identity: Arc<()>,
     /// Map from host function name to ID
     hosts_by_name: HashMap<String, HostFuncId>,
     /// Storage for host function implementations
@@ -24,8 +23,8 @@ pub struct Program {
     /// Loaded modules
     modules: PrimaryMap<ModuleId, RuntimeModule>,
     /// Canonical signatures for constant-time cross-module call checks.
-    types: veloc_types::TypeContext,
-    host_signatures: PrimaryMap<HostFuncId, Option<veloc_mir::SigId>>,
+    signatures: veloc_types::Signatures,
+    host_signatures: PrimaryMap<HostFuncId, veloc_mir::SigId>,
     /// Stable opaque references used by indirect calls.
     func_refs: Vec<CallTarget>,
     /// Reference handle assigned to each host function.
@@ -56,54 +55,13 @@ impl Program {
                 let target = &self.modules[module];
                 source == target.signatures[target.ir.decls()[func].signature.0 as usize]
             }
-            CallTarget::Host(host) => self.host_signatures[host] == Some(source),
+            CallTarget::Host(host) => self.host_signatures[host] == source,
         }
     }
-    pub(crate) fn type_eq(
-        &self,
-        a: ModuleId,
-        lhs: veloc_mir::Type,
-        b: ModuleId,
-        rhs: veloc_mir::Type,
-    ) -> bool {
-        let (Some(a), Some(b)) = (self.modules.get(a), self.modules.get(b)) else {
-            return false;
-        };
-        if lhs.is_compact() || rhs.is_compact() {
-            return lhs == rhs;
-        }
-        let (Some((lhs, left_kind)), Some((rhs, right_kind))) =
-            (lhs.as_callable(), rhs.as_callable())
-        else {
-            return false;
-        };
-        let (Some(lhs), Some(rhs)) = (
-            a.signatures.get(lhs.0 as usize),
-            b.signatures.get(rhs.0 as usize),
-        ) else {
-            return false;
-        };
-        left_kind == right_kind && lhs == rhs
-    }
-    pub(crate) fn signature(
-        &self,
-        module: ModuleId,
-        func: FuncId,
-    ) -> Result<&veloc_mir::Signature> {
-        let loaded = self
-            .modules
-            .get(module)
-            .ok_or(Error::InvalidModule(module))?;
-        let function = loaded
-            .ir
-            .decls()
-            .get(func)
-            .ok_or(Error::InvalidFunction { module, func })?;
-        Ok(&loaded.ir.signatures()[function.signature])
-    }
+
     /// Start building a module without exposing partial state through `Program`.
-    /// Validate and canonicalize types before linking. Abandoned builders leave
-    /// deduplicated type entries in the append-only pool, but publish no module
+    /// Validate and canonicalize signatures before linking. Abandoned builders leave
+    /// deduplicated signatures in the append-only pool, but publish no module
     /// or function references.
     pub fn builder(&mut self, module: impl Into<Arc<Module>>) -> Result<ProgramBuilder<'_>> {
         ProgramBuilder::new(self, module.into())
@@ -117,11 +75,10 @@ impl Program {
     /// Create a new empty program
     pub fn new() -> Self {
         Self {
-            identity: Arc::new(()),
             hosts_by_name: HashMap::new(),
             hosts: PrimaryMap::new(),
             modules: PrimaryMap::new(),
-            types: veloc_types::TypeContext::default(),
+            signatures: veloc_types::Signatures::default(),
             host_signatures: PrimaryMap::new(),
             func_refs: Vec::new(),
             host_refs: PrimaryMap::new(),
@@ -163,13 +120,12 @@ impl Program {
         self.hosts.get(host)
     }
 
-    /// Get the stable reference assigned to a compiled bytecode function.
+    /// Imports share the stable reference of their linked target.
     pub fn func_ref(&self, module: ModuleId, func: FuncId) -> Option<FunctionRef> {
-        self.modules
-            .get(module)?
-            .func_refs
-            .get(func)
-            .and_then(|reference| *reference)
+        match *self.modules.get(module)?.call_targets.get(func)? {
+            CallTarget::Bytecode(module, func) => self.modules[module].func_refs[func],
+            CallTarget::Host(host) => self.host_ref(host),
+        }
     }
 
     /// Resolve the pointer-sized function reference used by the current VM ABI.
@@ -196,14 +152,7 @@ impl Program {
 
     /// Register a host function. Its signature is used to validate links and calls.
     pub fn register_host(&mut self, name: String, host: HostFunction) -> HostFuncId {
-        // Host signatures have no module context for nested callable identities.
-        // Such calls remain rejected by the ownership-aware ABI checks.
-        let sig = host.signature();
-        let signature = sig
-            .types()
-            .iter()
-            .all(|ty| ty.is_compact())
-            .then(|| self.types.insert_signature(sig.clone()));
+        let signature = self.signatures.insert(host.signature().clone());
         let id = self.hosts.push(host);
         let sig_id = self.host_signatures.push(signature);
         debug_assert_eq!(id, sig_id);
@@ -226,12 +175,9 @@ impl<'a> ProgramBuilder<'a> {
                     .into(),
             ));
         }
-        // The append-only type pool retains interned entries if linking is
-        // abandoned. No module or callable reference is published before finish.
-        let signatures = program
-            .types
-            .import(module.types())
-            .map_err(|e| Error::Message(e.to_string()))?;
+        // The append-only signature pool retains interned entries if linking is
+        // abandoned. No module or function reference is published before finish.
+        let signatures = program.signatures.import(module.signatures());
         let id = program.modules.next_key();
         let mut targets = PrimaryMap::new();
         for (func, function) in module.functions() {
@@ -322,16 +268,7 @@ impl<'a> ProgramBuilder<'a> {
             .get(host)
             .ok_or(Error::InvalidHostFunction(host))?;
         let source = &self.module.decls()[import];
-        if self.module.signatures()[source.signature]
-            .types()
-            .iter()
-            .any(|ty| ty.is_callable())
-        {
-            return Err(Error::Message(
-                "host callable imports require an ownership-aware ABI lowering".into(),
-            ));
-        }
-        if *host_signature != Some(self.signatures[source.signature.0 as usize]) {
+        if *host_signature != self.signatures[source.signature.0 as usize] {
             return Err(Error::HostSignatureMismatch {
                 module: self.id,
                 func: import,
@@ -472,7 +409,7 @@ mod tests {
             Some(CallTarget::Bytecode(local_module, local_function))
         );
 
-        let type_count = program.types.signatures().len();
+        let signature_count = program.signatures.len();
         let ref_count = program.func_refs.len();
         let (import_module, import_function) =
             module_with_func("missing", Linkage::Import, vec![Type::I32], Vec::new());
@@ -483,9 +420,9 @@ mod tests {
         ));
         assert_eq!(program.modules.len(), 1);
         assert_eq!(program.func_refs.len(), ref_count);
-        assert_eq!(program.types.signatures().len(), type_count + 1);
+        assert_eq!(program.signatures.len(), signature_count + 1);
         assert!(program.builder(retry).unwrap().finish().is_err());
-        assert_eq!(program.types.signatures().len(), type_count + 1);
+        assert_eq!(program.signatures.len(), signature_count + 1);
         assert_eq!(program.func_refs.len(), ref_count);
     }
 
@@ -514,6 +451,10 @@ mod tests {
         assert_eq!(
             program.modules[source].call_targets[import],
             CallTarget::Bytecode(target, target_function)
+        );
+        assert_eq!(
+            program.func_ref(source, import),
+            program.func_ref(target, target_function)
         );
 
         let (defined, function) =
@@ -556,6 +497,7 @@ mod tests {
             program.modules[module].call_targets[import],
             CallTarget::Host(host)
         );
+        assert_eq!(program.func_ref(module, import), program.host_ref(host));
     }
 
     #[test]

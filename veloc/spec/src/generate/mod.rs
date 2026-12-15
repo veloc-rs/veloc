@@ -4,7 +4,6 @@ pub(crate) mod construction;
 pub(crate) mod evaluate;
 pub(crate) mod fields;
 mod operands;
-pub(crate) mod ownership;
 pub(crate) mod packing;
 mod plan;
 pub(crate) mod views;
@@ -100,7 +99,6 @@ fn emit(plan: &Plan, artifact: crate::Emit) -> String {
                 op.memory_callee.as_deref()
             }));
             instructions.push_str(&methods);
-            instructions.push_str(&ownership::generate(defs));
             instructions
         }
         Emit::Opcodes => {
@@ -144,10 +142,6 @@ fn emit(plan: &Plan, artifact: crate::Emit) -> String {
             )
             .unwrap();
             ops.push_str(&classification(defs, "Opcode", "may_trap", Op::may_trap));
-            ops.push_str(&classification(defs, "Opcode", "has_signature", |op| {
-                op.signature_source.is_some()
-            }));
-
             ops
         }
         Emit::Builders => {

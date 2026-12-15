@@ -48,21 +48,6 @@ fn float_literals_require_a_float_result_domain() {
     );
 }
 
-const CALL_VALUE: &str = r#"
-    struct ApplyValue {
-        callee: Value,
-        args: ValueList,
-    }
-    op Apply(move callee: Value<Callable>, move args: sequence(Value)) -> signature {
-        traps = possible;
-        memory = all;
-        mnemonic = "apply-value";
-        storage = ApplyValue { callee: callee, args: args };
-        signature = callable(callee);
-        text = "{callee}({args})";
-        }
-"#;
-
 #[test]
 fn the_actual_mir_definitions_compile_deterministically() {
     let source = common::load(
@@ -269,70 +254,8 @@ fn signature_sources() {
                 "signature = function(func_id)",
                 "signature = func_id",
             ),
-            ("CallValue", "signature = callable(callee);", ""),
-            (
-                "CallValue",
-                "signature = callable(callee)",
-                "signature = callable(args)",
-            ),
-            (
-                "CallValue",
-                "signature = callable(callee)",
-                "signature = callee",
-            ),
         ] {
             common::rejected(&changed_record("op", op, from, to), "signature");
-        }
-    }
-
-    // callable signature source requires a single named callable operand
-    {
-        compile(CALL_VALUE).unwrap();
-        for (from, to, expected) in [
-            (
-                "signature = callable(callee);",
-                "",
-                "explicit signature source",
-            ),
-            (
-                "callee: Value<Callable>",
-                "callee: Value<Type::PTR>",
-                "must be a Callable value operand",
-            ),
-            (
-                "callable(callee)",
-                "callable(args)",
-                "must be a Callable value operand",
-            ),
-            (
-                "callable(callee)",
-                "callable(missing)",
-                "must be a Callable value operand",
-            ),
-            (
-                "callable(callee)",
-                "callable()",
-                "expected signature parameter",
-            ),
-            (
-                "callable(callee)",
-                "callable(callee, args)",
-                "expected signature parameter",
-            ),
-            (
-                "callable(callee)",
-                "function(callee)",
-                "must be a FuncId property",
-            ),
-            ("callable(callee)", "callee", "must be a SigId property"),
-            (
-                "-> signature",
-                "-> ()",
-                "signature source requires signature results",
-            ),
-        ] {
-            let error = compile(&CALL_VALUE.replace(from, to)).err().unwrap();
-            assert!(error.message.contains(expected), "{to}: {error}");
         }
     }
 }

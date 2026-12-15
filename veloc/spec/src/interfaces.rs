@@ -317,7 +317,7 @@ pub fn declarations(records: &[Decl], source: &str, namespace: &str) -> Result<S
                     .params
                     .iter()
                     .map(|p| {
-                        if p.moves || !seen.insert(&p.name) {
+                        if !seen.insert(&p.name) {
                             return Err(Error::at(
                                 source,
                                 p.offset,

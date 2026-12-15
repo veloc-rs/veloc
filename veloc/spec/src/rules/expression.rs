@@ -324,7 +324,6 @@ impl<'a> Checker<'a> {
             .is_some_and(|sig| sig.results.len() == 1)
             || !model.meta.memory_free
             || model.may_trap()
-            || model.declaration.params.iter().any(|param| param.moves)
             || model
                 .constraints
                 .iter()

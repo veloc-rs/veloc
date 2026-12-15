@@ -75,8 +75,7 @@ impl<'a> InstPrinter<'a> {
     }
 
     fn fmt_definition(&self, f: &mut dyn Write, value: Value) -> Result {
-        write!(f, "{}: ", self.vf(value))?;
-        self.fmt_type(f, self.dfg.value_type(value))
+        write!(f, "{}: {}", self.vf(value), self.dfg.value_type(value))
     }
 
     fn fmt_head(&self, f: &mut dyn Write, name: &str, flags: MemFlags) -> Result {
@@ -96,7 +95,7 @@ impl<'a> InstPrinter<'a> {
 
     pub(super) fn fmt_signature_ref(&self, f: &mut dyn Write, sig_id: SigId) -> Result {
         if let Some(module) = self.module {
-            self.fmt_signature(f, &module.signatures()[sig_id])
+            fmt_signature(f, &module.signatures()[sig_id])
         } else {
             write!(f, "sig{}", sig_id.0)
         }
@@ -109,14 +108,7 @@ impl<'a> InstPrinter<'a> {
             .signatures()
             .get(function.signature)
             .ok_or(core::fmt::Error)?;
-        self.fmt_signature(f, signature)
-    }
-
-    fn fmt_signature(&self, f: &mut dyn Write, sig: &Signature) -> Result {
-        TypePrinter {
-            module: self.module,
-        }
-        .fmt_signature(f, sig)
+        fmt_signature(f, signature)
     }
 
     pub(super) fn fmt_func_ref(&self, f: &mut dyn Write, id: FuncId) -> Result {
@@ -134,19 +126,6 @@ impl<'a> InstPrinter<'a> {
             write!(f, "{}", self.vf(value))?;
         }
         Ok(())
-    }
-
-    pub fn fmt_ret_types(&self, f: &mut dyn Write, types: &[Type]) -> Result {
-        TypePrinter {
-            module: self.module,
-        }
-        .fmt_ret_types(f, types)
-    }
-    fn fmt_type(&self, f: &mut dyn Write, ty: Type) -> Result {
-        TypePrinter {
-            module: self.module,
-        }
-        .fmt_type(f, ty)
     }
 
     pub(super) fn fmt_successor(&self, f: &mut dyn Write, call: crate::Successor<'_>) -> Result {
@@ -171,67 +150,46 @@ impl<'a> InstPrinter<'a> {
     }
 }
 
-struct TypePrinter<'a> {
-    module: Option<&'a Module>,
+fn fmt_signature(f: &mut dyn Write, sig: &Signature) -> Result {
+    f.write_char('(')?;
+    fmt_parameters(f, sig)?;
+    f.write_str(") -> ")?;
+    fmt_ret_types(f, sig.returns())?;
+    if sig.call_conv != crate::CallConv::Platform {
+        write!(f, " cc={}", sig.call_conv)?;
+    }
+    Ok(())
 }
-impl TypePrinter<'_> {
-    fn fmt_signature(&self, f: &mut dyn Write, sig: &Signature) -> Result {
-        f.write_char('(')?;
-        self.fmt_parameters(f, sig)?;
-        f.write_str(") -> ")?;
-        self.fmt_ret_types(f, sig.returns())?;
-        if sig.call_conv != crate::CallConv::Platform {
-            write!(f, " cc={}", sig.call_conv)?;
-        }
-        Ok(())
-    }
 
-    fn fmt_parameters(&self, f: &mut dyn Write, sig: &Signature) -> Result {
-        self.fmt_types(f, sig.params())?;
-        if sig.variadic {
-            if !sig.params().is_empty() {
-                f.write_str(", ")?;
-            }
-            f.write_str("...")?;
+fn fmt_parameters(f: &mut dyn Write, sig: &Signature) -> Result {
+    fmt_types(f, sig.params())?;
+    if sig.variadic {
+        if !sig.params().is_empty() {
+            f.write_str(", ")?;
         }
-        Ok(())
+        f.write_str("...")?;
     }
+    Ok(())
+}
 
-    fn fmt_types(&self, f: &mut dyn Write, types: &[Type]) -> Result {
-        for (index, ty) in types.iter().enumerate() {
-            if index != 0 {
-                f.write_str(", ")?;
-            }
-            self.fmt_type(f, *ty)?;
+fn fmt_types(f: &mut dyn Write, types: &[Type]) -> Result {
+    for (index, ty) in types.iter().enumerate() {
+        if index != 0 {
+            f.write_str(", ")?;
         }
-        Ok(())
+        write!(f, "{ty}")?;
     }
+    Ok(())
+}
 
-    pub fn fmt_ret_types(&self, f: &mut dyn Write, types: &[Type]) -> Result {
-        match types {
-            [] => f.write_str("void"),
-            [ty] => self.fmt_type(f, *ty),
-            types => {
-                f.write_char('(')?;
-                self.fmt_types(f, types)?;
-                f.write_char(')')
-            }
-        }
-    }
-
-    fn fmt_type(&self, f: &mut dyn Write, ty: Type) -> Result {
-        if let Some((sig, kind)) = ty.as_callable() {
-            let module = self.module.ok_or(core::fmt::Error)?;
-            let sig = module.signatures().get(sig).ok_or(core::fmt::Error)?;
-            f.write_str(match kind {
-                crate::CallableKind::Local => "local<",
-                crate::CallableKind::Owned => "owned<",
-                crate::CallableKind::Shared => "shared<",
-            })?;
-            self.fmt_signature(f, sig)?;
-            f.write_char('>')
-        } else {
-            write!(f, "{ty}")
+fn fmt_ret_types(f: &mut dyn Write, types: &[Type]) -> Result {
+    match types {
+        [] => f.write_str("void"),
+        [ty] => write!(f, "{ty}"),
+        types => {
+            f.write_char('(')?;
+            fmt_types(f, types)?;
+            f.write_char(')')
         }
     }
 }
@@ -300,11 +258,8 @@ impl<'a> FuncPrinter<'a> {
             self.func.decl.linkage, self.func.decl.name
         )?;
         let sig = &self.module.signatures()[self.func.decl.signature];
-        let printer = TypePrinter {
-            module: Some(self.module),
-        };
         let Some(body) = self.func.body else {
-            return printer.fmt_signature(f, sig);
+            return fmt_signature(f, sig);
         };
         f.write_char('(')?;
         let inst_printer = InstPrinter::new(body.dfg(), Some(self.module));
@@ -321,7 +276,7 @@ impl<'a> FuncPrinter<'a> {
             f.write_str("...")?;
         }
         f.write_str(") -> ")?;
-        printer.fmt_ret_types(f, sig.returns())?;
+        fmt_ret_types(f, sig.returns())?;
         if sig.call_conv != crate::CallConv::Platform {
             write!(f, " cc={}", sig.call_conv)?;
         }

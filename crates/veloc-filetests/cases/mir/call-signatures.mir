@@ -80,3 +80,13 @@ block0():
   (v0: i32, v1: f64) = call callee() : () -> (i32, f64)
   return v0, v1
 import function callee() -> (i32, f64)
+
+// ----- direct-tail-call-answer-mismatch
+// run: validate-error
+// check: tail-call answer type mismatch
+local function bad() -> i32
+block0():
+  tail-call other() : () -> i64
+local function other() -> i64
+block0():
+  return i64(42)

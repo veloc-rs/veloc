@@ -1,0 +1,40 @@
+import function record(i32) -> void
+
+local function tail_host(v0: i32) -> void
+block0():
+  tail-call record(v0) : (i32) -> void
+
+local function raw_call(v0: i64, v1: i32) -> i32
+block0():
+  v2: ptr = func-addr add : (i32, i32) -> i32
+  v3: i32 = call-indirect v2(v0, v1) : (i64, i32) -> i32
+  return v3
+
+local function add(v0: i32, v1: i32) -> i32
+block0():
+  v2: i32 = iadd v0, v1
+  return v2
+
+local function tail_loop(v0: i32) -> i32
+block0():
+  v1: bool = ieqz v0
+  br v1, block1(), block2()
+block1():
+  return v0
+block2():
+  v3: i32 = isub v0, i32(1)
+  tail-call tail_loop(v3) : (i32) -> i32
+
+local function read(v0: ptr, v1: i32) -> i32
+block0():
+  v2: i32 = load v0, offset=0
+  v3: i32 = iadd v2, v1
+  return v3
+
+local function local_borrow() -> i32
+
+stack-slot ss0, size=4, align=8
+block0():
+  store i32(40), ss0, offset=0
+  v1: ptr = ptr-offset ss0, 0
+  tail-call read(v1, i32(2)) : (ptr, i32) -> i32

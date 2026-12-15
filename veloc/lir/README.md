@@ -257,8 +257,8 @@ merge SSA inputs and outputs.
 
 Logical type contracts now use the same compiler as MIR and can be checked with
 `GenericOpcode::validate_types`; target legality remains a separate decision.
-Logical parameter accesses, queries, property/operation constraints and ownership
-visitors share the MIR compiler. Checks accept the contexts explicitly declared
+Logical parameter accesses, queries and property/operation constraints
+share the MIR compiler. Checks accept the contexts explicitly declared
 in defs. A reader's `value_type` method is required only when generated
 expressions need a value-to-type lookup; the current LIR definitions do not.
 Property contracts are inlined at their instruction uses, not implemented as

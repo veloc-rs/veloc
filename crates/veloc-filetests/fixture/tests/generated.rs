@@ -36,51 +36,6 @@ fn shared_expressions_execute_in_explicit_validation() {
 }
 
 #[test]
-fn new_ops_get_constraints_and_ownership_without_rust_opcode_cases() {
-    let parse = |text: &str| veloc_mir::ModuleParser::new().parse(text).unwrap();
-    let valid = "local function test(v0: owned<() -> void>) -> owned<() -> void>\nblock0():\n  v1: owned<() -> void> = rebind v0\n  return v1\n";
-    parse(valid).validate().unwrap();
-    let twice = valid.replace("return v1", "closure-drop v0\n  return v1");
-    assert!(
-        parse(&twice)
-            .validate()
-            .unwrap_err()
-            .to_string()
-            .contains("used after move")
-    );
-    let changed = valid.replace("v1: owned<() -> void>", "v1: shared<() -> void>");
-    assert!(
-        parse(&changed)
-            .validate()
-            .unwrap_err()
-            .to_string()
-            .contains("rebind type mismatch")
-    );
-    let observe = valid.replace(
-        "v1: owned<() -> void> = rebind v0",
-        "observe v0\n  v1: owned<() -> void> = rebind v0",
-    );
-    assert!(
-        parse(&observe)
-            .validate()
-            .unwrap_err()
-            .to_string()
-            .contains("no ownership transfer contract")
-    );
-
-    let branch = "local function test(v0: owned<() -> void>, v1: owned<() -> void>) -> void\nblock0():\n  move-branch v0, block1(v1)\nblock1(v2: owned<() -> void>):\n  closure-drop v2\n  return\n";
-    parse(branch).validate().unwrap();
-    let twice = branch.replace("block1(v1)", "block1(v0)");
-    assert!(
-        parse(&twice)
-            .validate()
-            .unwrap_err()
-            .to_string()
-            .contains("used after move")
-    );
-}
-
-#[test]
 fn definition_owned_records_flatten_operands_in_field_order() {
     use veloc_mir::dfg::DataFlowGraph;
     use veloc_mir::inst::TestOperands;
@@ -372,13 +327,13 @@ fn generated_encodings_preserve_neighboring_fields_and_check_ranges() {
 
 #[test]
 fn scalar_view_preserves_type_encoding() {
-    use veloc_mir::{CallableKind, ScalarType, SigId};
+    use veloc_mir::ScalarType;
 
     fn width(ty: ScalarType) -> Option<u32> {
         ty.element().element_bits()
     }
     assert_eq!(size_of::<ScalarType>(), size_of::<Type>());
-    assert_eq!(size_of::<Type>(), 8);
+    assert_eq!(size_of::<Type>(), 2);
     const SCALAR: ScalarType = Type::I32.as_scalar().unwrap();
     const VECTOR: Type = SCALAR.vector(4, false).unwrap().as_type();
     assert_eq!(SCALAR, ScalarType::I32);
@@ -405,13 +360,6 @@ fn scalar_view_preserves_type_encoding() {
     }
     assert_eq!(ScalarType::from_code(0), None);
     assert_eq!(Type::INVALID.as_scalar(), None);
-    for kind in [
-        CallableKind::Local,
-        CallableKind::Owned,
-        CallableKind::Shared,
-    ] {
-        assert_eq!(Type::callable(SigId(0), kind).as_scalar(), None);
-    }
     for raw in 0..=u16::MAX {
         if let Some(ty) = Type::from_raw(raw) {
             assert_eq!(ty.as_scalar().is_some(), ty.as_vector().is_none());

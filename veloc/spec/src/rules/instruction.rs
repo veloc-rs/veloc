@@ -537,7 +537,6 @@ impl<'a> Compiler<'a, '_> {
         if !operands_match
             || op.signature.results.patterns() != Some(&[][..])
             || !op.params.iter().map(|p| &p.kind).eq(kinds.iter())
-            || op.params.iter().any(|p| p.moves)
             || !op.constraints.is_empty()
         {
             return Err(self.fail(

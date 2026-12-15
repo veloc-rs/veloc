@@ -134,17 +134,7 @@ impl<'a> InstView<'a> {
         if let Self::Call { func_id, .. } | Self::TailCall { func_id, .. } = self {
             return decls.get(*func_id).is_none_or(|decl| !decl.effects.nofree);
         }
-        matches!(
-            self.opcode(),
-            Opcode::CallIndirect
-                | Opcode::CallIntrinsic
-                | Opcode::CallValue
-                | Opcode::TailCallValue
-                | Opcode::ClosureNew
-                | Opcode::ClosureShared
-                | Opcode::ClosureLocal
-                | Opcode::ClosureDrop
-        )
+        matches!(self.opcode(), Opcode::CallIndirect | Opcode::CallIntrinsic)
     }
 
     /// Whether the opcode can trap under the direct callee's contract, if any.
@@ -158,14 +148,12 @@ impl<'a> InstView<'a> {
 
     /// Memory guarantees alone do not make a call removable: it might never return.
     pub fn can_erase(&self, decls: &crate::FuncDecls) -> bool {
-        !self.has_side_effects(decls) && !self.opcode().transfers_ownership()
+        !self.has_side_effects(decls)
     }
 
     /// Conservative, context-free speculation. Analyses may prove more.
     pub fn can_speculate(&self) -> bool {
-        self.opcode().can_speculate()
-            && !self.opcode().transfers_ownership()
-            && !self.has_volatile_access()
+        self.opcode().can_speculate() && !self.has_volatile_access()
     }
 
     /// Context-free commoning excludes mutable reads and fresh identities.

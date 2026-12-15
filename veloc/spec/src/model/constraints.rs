@@ -66,9 +66,7 @@ pub(crate) fn emit_signature(
     let Some(source) = &op.signature_source else {
         return String::new();
     };
-    let (super::SignatureSource::Function(name)
-    | super::SignatureSource::Signature(name)
-    | super::SignatureSource::Value(name)) = source;
+    let (super::SignatureSource::Function(name) | super::SignatureSource::Signature(name)) = source;
     let signature = resolve(source, &projections[name]);
     let args = &projections[&op
         .params
@@ -229,9 +227,6 @@ fn emit_body(
                         format!("_module.decls.get({value}).ok_or_else(|| {error})?.signature")
                     }
                     SignatureSource::Signature(_) => value.into(),
-                    SignatureSource::Value(_) => format!(
-                        "_dfg.value_type({value}).as_callable().ok_or_else(|| {error})?.0"
-                    ),
                 };
                 format!("{{ let signature = _module.signatures().get({id}).ok_or_else(|| {error})?; (signature.params(), signature.returns(), signature.variadic) }}")
             },

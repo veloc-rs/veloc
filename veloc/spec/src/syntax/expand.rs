@@ -25,8 +25,7 @@ pub(crate) fn expand(
         }
         let mut names = BTreeSet::new();
         for parameter in params {
-            if parameter.moves
-                || !matches!(&parameter.ty.kind, Kind::Name(kind) if matches!(kind.as_str(), "ident" | "type" | "expr"))
+            if !matches!(&parameter.ty.kind, Kind::Name(kind) if matches!(kind.as_str(), "ident" | "type" | "expr"))
             {
                 return Err(Error::at(
                     source,

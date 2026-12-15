@@ -63,12 +63,8 @@ impl Functions {
             };
             let mut names = BTreeSet::new();
             for p in &signature.generics {
-                if p.moves || !names.insert(p.name.clone()) {
-                    return Err(Error::at(
-                        source,
-                        p.offset,
-                        "duplicate or moved function generic",
-                    ));
+                if !names.insert(p.name.clone()) {
+                    return Err(Error::at(source, p.offset, "duplicate function generic"));
                 }
                 sig.generics.insert(
                     p.name.clone(),
@@ -79,12 +75,8 @@ impl Functions {
                 );
             }
             for p in &signature.params {
-                if p.moves || !names.insert(p.name.clone()) {
-                    return Err(Error::at(
-                        source,
-                        p.offset,
-                        "duplicate or moved function parameter",
-                    ));
+                if !names.insert(p.name.clone()) {
+                    return Err(Error::at(source, p.offset, "duplicate function parameter"));
                 }
                 sig.inputs.push((p.name.clone(), sig.ty(source, &p.ty)?));
             }

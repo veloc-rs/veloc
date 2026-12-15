@@ -56,7 +56,6 @@ pub struct MatchArm {
 pub struct Parameter {
     pub offset: usize,
     pub name: String,
-    pub moves: bool,
     pub ty: Node,
 }
 

@@ -17,7 +17,6 @@ type I16X8 = vector(I16, 8);
 // Rust representation and method interface are declared together.
 // Methods without bodies bind same-named Rust methods; defs bodies expand normally.
 type Type = rust("veloc_types::Type") {
-    const fn signature(self) -> optional(SigId);
     const fn element_type(self) -> optional(Type);
     const fn element_bits(self) -> optional(u32);
     const fn bit_size(self) -> optional(TypeBits);
@@ -28,11 +27,6 @@ type Type = rust("veloc_types::Type") {
     const fn is_vector(self) -> bool;
     const fn is_ptr(self) -> bool;
     const fn is_predicate(self) -> bool;
-    const fn is_callable(self) -> bool;
-    const fn is_owned(self) -> bool;
-    const fn is_local(self) -> bool;
-    const fn is_shared(self) -> bool;
-    const fn is_compact(self) -> bool;
 
     const fn same_shape(self, other: Type) -> bool {
         value = (self.is_scalar() && other.is_scalar())

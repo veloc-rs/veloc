@@ -1,6 +1,6 @@
 //! Compact shared types, checked scalar/vector views and physical encoding.
 
-use crate::{CallableKind, Scalar, Shape, SigId, TypeBits};
+use crate::{Scalar, Shape, TypeBits};
 use core::fmt;
 
 // Physical layout is a Rust implementation detail, not an OpSpec contract.
@@ -14,7 +14,7 @@ const LANES_LOG2_MAX: u16 = crate::MAX_VECTOR_LANES.trailing_zeros() as u16;
 #[derive(Clone, Copy, PartialOrd, Ord, Hash)]
 #[derive_const(PartialEq, Eq)]
 #[repr(transparent)]
-pub struct Type(u64);
+pub struct Type(u16);
 
 /// Exact scalar/vector membership, indexed by the private scalar encoding.
 /// Each mask uses bits 0..16 for fixed lane exponents and 16..32 for scalable
@@ -40,7 +40,7 @@ impl TypeSet {
 
     #[inline]
     pub const fn accepts(&self, ty: Type) -> bool {
-        if !ty.is_compact() || !ty.is_valid() {
+        if !ty.is_valid() {
             return false;
         }
         let shape = ty.lanes_log2() as u32 + if ty.is_scalable() { 16 } else { 0 };
@@ -147,25 +147,24 @@ impl Type {
     }
     #[inline]
     pub const fn to_raw(self) -> u16 {
-        assert!(self.is_compact(), "structural type has no compact encoding");
-        self.0 as u16
+        self.0
     }
     #[inline]
     const fn element_code(self) -> u8 {
-        (self.0 & SCALAR_MASK as u64) as u8
+        (self.0 & SCALAR_MASK) as u8
     }
     #[inline]
     const fn lanes_log2(self) -> u16 {
-        ((self.0 as u16) & LANES_LOG2_MASK) >> LANES_LOG2_SHIFT
+        (self.0 & LANES_LOG2_MASK) >> LANES_LOG2_SHIFT
     }
     #[inline]
     pub const fn is_scalable(self) -> bool {
-        self.0 & SCALABLE_MASK as u64 != 0
+        self.0 & SCALABLE_MASK != 0
     }
     /// Logical element kind; callers do not need to know physical discriminants.
     #[inline]
     pub const fn element(self) -> Option<crate::Scalar> {
-        if self.is_compact() && self.is_valid() {
+        if self.is_valid() {
             Some(
                 ScalarType::from_code(self.element_code())
                     .expect("validated scalar kind")
@@ -189,34 +188,6 @@ impl Type {
 }
 
 impl Type {
-    /// The signature ID belongs to the owning context, not to a global registry.
-    /// Keeping the tag outside the compact payload preserves fast scalar tests.
-    #[inline]
-    pub const fn callable(signature: SigId, kind: CallableKind) -> Self {
-        let tag = match kind {
-            CallableKind::Local => 1u64,
-            CallableKind::Owned => 2u64,
-            CallableKind::Shared => 3u64,
-        };
-        Self((tag << 48) | ((signature.0 as u64) << 16))
-    }
-
-    #[inline]
-    pub const fn as_callable(self) -> Option<(SigId, CallableKind)> {
-        if self.0 & 0xffff != 0 {
-            return None;
-        }
-        let kind = match self.0 >> 48 {
-            1 => CallableKind::Local,
-            2 => CallableKind::Owned,
-            3 => CallableKind::Shared,
-            _ => return None,
-        };
-        Some((SigId((self.0 >> 16) as u32), kind))
-    }
-}
-
-impl Type {
     /// Create a vector mask. Masks are boolean vectors rather than a separate
     /// type family.
     #[inline]
@@ -232,18 +203,14 @@ impl Type {
     /// Minimum lane count, treating a valid scalar as one lane.
     #[inline]
     pub const fn lane_count(self) -> u16 {
-        assert!(
-            self.is_valid() && self.is_compact(),
-            "type has no lane count"
-        );
+        assert!(self.is_valid(), "type has no lane count");
         1 << self.lanes_log2()
     }
 
-    /// Whether the type encoding is valid. Structural signature references are
-    /// checked against their module at the explicit validation phase.
+    /// Whether the type encoding is valid.
     #[inline]
     pub const fn is_valid(self) -> bool {
-        self.is_callable() || (self.is_compact() && Self::from_raw(self.0 as u16).is_some())
+        Self::from_raw(self.0).is_some()
     }
 
     /// Decode a raw value after validating all currently defined fields.
@@ -252,7 +219,7 @@ impl Type {
         if raw == 0 || raw & !USED_MASK != 0 {
             return None;
         }
-        let ty = Self(raw as u64);
+        let ty = Self(raw);
         let Some(scalar) = ScalarType::from_code(ty.element_code()) else {
             return None;
         };
@@ -280,9 +247,6 @@ impl Type {
 
 impl fmt::Debug for Type {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.is_callable() {
-            return fmt::Display::fmt(self, f);
-        }
         if !self.is_valid() {
             return f.write_str("invalid");
         }
@@ -309,18 +273,6 @@ impl fmt::Debug for Type {
 
 impl fmt::Display for Type {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some((sig, kind)) = self.as_callable() {
-            return write!(
-                f,
-                "{}<sig{}>",
-                match kind {
-                    CallableKind::Local => "local",
-                    CallableKind::Owned => "owned",
-                    CallableKind::Shared => "shared",
-                },
-                sig.0
-            );
-        }
         if !self.is_valid() {
             return f.write_str("invalid");
         }
@@ -368,9 +320,7 @@ impl Type {
     /// Check validity and scalar shape once, then expose scalar-only operations.
     #[inline]
     pub const fn as_scalar(self) -> Option<ScalarType> {
-        // Only the scalar field may be set: reject vector/structural tags and
-        // unused encoding bits before decoding. Never truncate an arbitrary Type.
-        if self.0 & !(SCALAR_MASK as u64) != 0 {
+        if self.0 & !SCALAR_MASK != 0 {
             None
         } else {
             ScalarType::from_code(self.element_code())
@@ -380,7 +330,7 @@ impl Type {
     /// Check validity and vector shape once, then expose vector-only operations.
     #[inline]
     pub const fn as_vector(self) -> Option<VectorType> {
-        if self.is_compact() && self.is_valid() && self.lanes_log2() > 0 {
+        if self.is_valid() && self.lanes_log2() > 0 {
             Some(VectorType(self))
         } else {
             None
@@ -419,7 +369,7 @@ impl ScalarType {
         }
         let scalable_bit = if scalable { SCALABLE_MASK } else { 0 };
         Some(VectorType(Type(
-            self.as_type().0 | ((log2_lanes << LANES_LOG2_SHIFT) | scalable_bit) as u64,
+            self.as_type().0 | (log2_lanes << LANES_LOG2_SHIFT) | scalable_bit,
         )))
     }
 }
@@ -471,14 +421,6 @@ impl From<VectorType> for Type {
 
 impl Type {
     #[inline]
-    pub const fn signature(self) -> Option<SigId> {
-        match self.as_callable() {
-            Some((signature, _)) => Some(signature),
-            None => None,
-        }
-    }
-
-    #[inline]
     pub const fn element_type(self) -> Option<Type> {
         if let Some(vector) = self.as_vector() {
             Some(vector.element_type().as_type())
@@ -514,7 +456,7 @@ impl Type {
 
     #[inline]
     pub const fn lanes(self) -> Option<u32> {
-        if self.is_compact() && self.is_valid() {
+        if self.is_valid() {
             Some(self.lane_count() as u32)
         } else {
             None
@@ -553,31 +495,6 @@ impl Type {
     pub const fn is_predicate(self) -> bool {
         self.is_vector() && matches!(self.element(), Some(Bool))
     }
-
-    #[inline]
-    pub const fn is_callable(self) -> bool {
-        self.as_callable().is_some()
-    }
-
-    #[inline]
-    pub const fn is_owned(self) -> bool {
-        matches!(self.as_callable(), Some((_, CallableKind::Owned)))
-    }
-
-    #[inline]
-    pub const fn is_local(self) -> bool {
-        matches!(self.as_callable(), Some((_, CallableKind::Local)))
-    }
-
-    #[inline]
-    pub const fn is_shared(self) -> bool {
-        matches!(self.as_callable(), Some((_, CallableKind::Shared)))
-    }
-
-    #[inline]
-    pub const fn is_compact(self) -> bool {
-        self.0 <= u16::MAX as u64
-    }
 }
 
 #[cfg(test)]
@@ -601,25 +518,18 @@ mod tests {
             ScalarType::BOOL.vector(32768, true).unwrap().as_type(),
         ];
         for raw in 0..=u16::MAX {
-            let ty = Type(raw as u64);
+            let ty = Type(raw);
             assert_eq!(SET.accepts(ty), members.contains(&ty), "raw {raw:#06x}");
         }
     }
 
     #[test]
-    fn type_sets_reject_invalid_and_callable_types_even_with_all_shapes() {
+    fn type_sets_reject_invalid_types_even_with_all_shapes() {
         const SET: TypeSet = TypeSet::new(&[(Scalar::Ptr, u32::MAX)]);
         assert!(SET.accepts(Type::PTR));
         assert!(!SET.accepts(Type::INVALID));
-        assert!(!SET.accepts(Type(Type::PTR.0 | SCALABLE_MASK as u64)));
+        assert!(!SET.accepts(Type(Type::PTR.0 | SCALABLE_MASK)));
         assert!(!SET.accepts(Type(Type::PTR.0 | (1 << LANES_LOG2_SHIFT))));
-        for kind in [
-            CallableKind::Local,
-            CallableKind::Owned,
-            CallableKind::Shared,
-        ] {
-            assert!(!SET.accepts(Type::callable(SigId(u32::MAX), kind)));
-        }
         assert!(!TypeSet::new(&[]).accepts(Type::I32));
     }
 }

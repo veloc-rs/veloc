@@ -12,9 +12,7 @@ impl Operands {
             .filter_map(|op| op.signature_source.as_ref())
         {
             let (method, ty) = signature_method(source);
-            let ty = ty
-                .map(|ty| defs.data.rust.qualified(ty))
-                .unwrap_or_else(|| self.register_rust.clone());
+            let ty = defs.data.rust.qualified(ty);
             methods.insert(method, ty);
         }
         if methods.is_empty() {
@@ -177,7 +175,6 @@ impl Operands {
         out.push_str("_ => panic!(\"expected instruction from this opcode set\"),\n} }\n");
         self.emit_signature_host(&mut out, defs);
         self.emit_validator(&mut out, defs);
-        out.push_str(&crate::generate::ownership::operand_methods(defs));
         out.push_str("}\n");
         let (host, fields) = self.payloads.as_ref().map_or(
             (String::new(), format!("impl IntoIterator<Item = {attrs}>")),
@@ -313,12 +310,9 @@ impl Operands {
     }
 }
 
-fn signature_method(
-    source: &crate::model::SignatureSource,
-) -> (&'static str, Option<&'static str>) {
+fn signature_method(source: &crate::model::SignatureSource) -> (&'static str, &'static str) {
     match source {
-        crate::model::SignatureSource::Function(_) => ("function_signature", Some("FuncId")),
-        crate::model::SignatureSource::Signature(_) => ("signature", Some("SigId")),
-        crate::model::SignatureSource::Value(_) => ("value_signature", None),
+        crate::model::SignatureSource::Function(_) => ("function_signature", "FuncId"),
+        crate::model::SignatureSource::Signature(_) => ("signature", "SigId"),
     }
 }

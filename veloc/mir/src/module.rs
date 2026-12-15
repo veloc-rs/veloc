@@ -65,7 +65,7 @@ pub struct DataRelocation {
 pub struct Module {
     pub(crate) decls: FuncDecls,
     pub(crate) bodies: SecondaryMap<FuncId, Option<Box<FuncBody>>>,
-    types: Arc<veloc_types::TypeContext>,
+    signatures: Arc<veloc_types::Signatures>,
     pub(crate) globals: Vec<Global>,
 }
 
@@ -117,33 +117,12 @@ impl Module {
         (&self.decls, bodies)
     }
 
-    /// Bind a module to an existing immutable type universe.
-    pub fn with_types(types: Arc<veloc_types::TypeContext>) -> Self {
-        Self {
-            types,
-            decls: FuncDecls::new(),
-            bodies: SecondaryMap::new(),
-            globals: Vec::new(),
-        }
-    }
-
-    pub fn types(&self) -> &veloc_types::TypeContext {
-        &self.types
-    }
-
-    /// Share type identity without sharing mutable function bodies.
-    pub fn shared_types(&self) -> Arc<veloc_types::TypeContext> {
-        Arc::clone(&self.types)
-    }
-
-    /// Detach a shared context before extending it. Existing IDs remain valid
-    /// in this module; newly assigned IDs belong to the detached context only.
-    pub fn types_mut(&mut self) -> &mut veloc_types::TypeContext {
-        Arc::make_mut(&mut self.types)
-    }
-
     pub fn signatures(&self) -> &veloc_types::Signatures {
-        self.types.signatures()
+        &self.signatures
+    }
+
+    pub(crate) fn signatures_mut(&mut self) -> &mut veloc_types::Signatures {
+        Arc::make_mut(&mut self.signatures)
     }
 
     pub fn find_function(&self, name: &str) -> Option<FuncId> {
@@ -154,7 +133,7 @@ impl Module {
     }
 
     pub fn intern_signature(&mut self, signature: Signature) -> SigId {
-        self.types_mut().insert_signature(signature)
+        self.signatures_mut().insert(signature)
     }
 
     /// Declare the guarantees that callers can rely on for valid arguments.
@@ -199,9 +178,9 @@ impl Module {
     ) -> (&FuncDecls, &veloc_types::Signatures, &mut FuncBody) {
         assert!(self.decls.get(id).is_some(), "unknown function");
         assert!(self.bodies[id].is_none(), "function already defined");
-        let params = self.types.signatures()[self.decls[id].signature].params();
+        let params = self.signatures[self.decls[id].signature].params();
         let body = self.bodies[id].insert(Box::new(FuncBody::new(params)));
-        (&self.decls, self.types.signatures(), body)
+        (&self.decls, &self.signatures, body)
     }
 
     pub fn add_global(&mut self, name: String, ty: Type, linkage: Linkage) -> crate::GlobalId {

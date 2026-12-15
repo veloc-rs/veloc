@@ -96,12 +96,8 @@ impl Signature {
         };
         let mut names = BTreeSet::new();
         for p in &sig.generics {
-            if p.moves || !names.insert(&p.name) {
-                return Err(Error::at(
-                    source,
-                    p.offset,
-                    "duplicate or moved rule generic",
-                ));
+            if !names.insert(&p.name) {
+                return Err(Error::at(source, p.offset, "duplicate rule generic"));
             }
             result.generics.insert(
                 p.name.clone(),
@@ -113,12 +109,8 @@ impl Signature {
         }
         let mut node = None;
         for p in &sig.params {
-            if p.moves || !names.insert(&p.name) {
-                return Err(Error::at(
-                    source,
-                    p.offset,
-                    "duplicate or moved rule parameter",
-                ));
+            if !names.insert(&p.name) {
+                return Err(Error::at(source, p.offset, "duplicate rule parameter"));
             }
             if let Kind::Ref(owner) = &p.ty.kind {
                 result

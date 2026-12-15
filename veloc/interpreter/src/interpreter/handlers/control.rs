@@ -68,13 +68,35 @@ define_control_handlers! {
             None => return DispatchExit::Returned,
         }
     }
+    FuncAddr { dst, func_id } => {
+        let func = veloc_mir::FuncId::from_u32(func_id);
+        let Some(reference) = program.func_ref(frame.module, func) else {
+            return DispatchExit::InvalidFunction(frame.module, func);
+        };
+        set!(dst, InterpreterValue(reference.address() as u64));
+    }
+    TailCall { num_args, func_id, data_offset } => {
+        interpreter.args_buffer.clear();
+        for i in 0..num_args as usize {
+            let reg = frame.func.data_section.call_arg_reg(data_offset as usize, 0, i);
+            interpreter.args_buffer.push(get!(reg));
+        }
+        let func = veloc_mir::FuncId::from_u32(func_id);
+        match interpreter.tail_transfer(program, func, frame) {
+            Ok(Some(pc)) => {
+                next_ip = frame.func.code.as_ptr().add(pc);
+                values_ptr = interpreter.value_stack.as_mut_ptr().add(frame.base);
+            }
+            Ok(None) => return DispatchExit::Returned,
+            Err(exit) => return exit,
+        }
+    }
     Call {
         num_rets,
         num_args,
         func_id,
         data_offset,
     } => {
-        frame.roots_pc = ip.offset_from(frame.func.code.as_ptr()) as usize;
         let dst_start = interpreter.read_call_data(
             &frame.func.data_section,
             values_ptr,
@@ -131,7 +153,6 @@ define_control_handlers! {
         data_offset,
         sig_id,
     } => {
-        frame.roots_pc = ip.offset_from(frame.func.code.as_ptr()) as usize;
         let dst_start = interpreter.read_call_data(
             &frame.func.data_section,
             values_ptr,
@@ -245,18 +266,5 @@ define_control_handlers! {
     }
     Unreachable {} => {
         return DispatchExit::Unreachable;
-    }
-    Control { site } => {
-        frame.roots_pc = ip.offset_from(frame.func.code.as_ptr()) as usize;
-        let return_pc = next_ip.offset_from(frame.func.code.as_ptr()) as usize;
-        match interpreter.execute_control(program, frame, site as usize, return_pc) {
-            Ok(super::super::callable::Action::Enter(pc)) => {
-                next_ip = frame.func.code.as_ptr().add(pc);
-                values_ptr = interpreter.value_stack.as_mut_ptr().add(frame.base);
-            }
-            Ok(super::super::callable::Action::Continue) => {},
-            Ok(super::super::callable::Action::Returned) => return DispatchExit::Returned,
-            Err(exit) => return exit,
-        }
     }
 }

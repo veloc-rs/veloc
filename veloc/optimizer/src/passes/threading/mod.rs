@@ -134,11 +134,7 @@ impl FunctionPass for ThreadingPass {
                 continue;
             }
             let insts: Vec<_> = f.layout().block_insts(block).collect();
-            if insts.len() > MAX_BLOCK_INSTS
-                || insts
-                    .iter()
-                    .any(|&i| f.dfg().opcode(i).transfers_ownership())
-            {
+            if insts.len() > MAX_BLOCK_INSTS {
                 continue;
             }
             let incoming = incoming(f, block);

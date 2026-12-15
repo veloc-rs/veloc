@@ -187,7 +187,7 @@ fn parse_module(source: &str) -> ParseResult<Module> {
                 previous.finish(&mut module)?;
             }
             let location = input.location();
-            let header = parse_function_header(&mut input, &mut module)?;
+            let header = parse_function_header(&mut input)?;
             let id = functions.declare(&header, location, &mut module)?;
             current = Some(FunctionParser {
                 id,
@@ -201,7 +201,7 @@ fn parse_module(source: &str) -> ParseResult<Module> {
             if current.is_some() {
                 return Err(input.error("global declaration inside function"));
             }
-            let (name, ty, linkage, data) = parse_global(&mut input, &mut module)?;
+            let (name, ty, linkage, data) = parse_global(&mut input)?;
             let id = module.add_global(name, ty, linkage);
             if let Some(data) = data {
                 module.define_global(id, data);
@@ -300,7 +300,7 @@ impl FunctionParser {
         let func = self.func.as_mut().unwrap();
         let name = input.text();
         if name.starts_with("block") && input.peek_kind(1) == Kind::LParen {
-            self.block = Some(declare_block(input, func, &mut self.symbols, module)?);
+            self.block = Some(declare_block(input, func, &mut self.symbols)?);
         } else {
             let block = self
                 .block
@@ -467,7 +467,6 @@ fn declare_block(
     input: &mut Cursor<'_>,
     func: &mut FuncBody,
     symbols: &mut Symbols,
-    module: &mut Module,
 ) -> ParseResult<Block> {
     let location = input.location();
     let name = input.word()?;
@@ -486,7 +485,7 @@ fn declare_block(
     }
     if !input.eat(Kind::RParen) {
         loop {
-            let param = parse_typed_name(input, module)?;
+            let param = parse_typed_name(input)?;
             let value = symbols.define(param.name, func, param.location)?;
             func.edit().bind_param(block, value, param.ty);
             if !input.eat(Kind::Comma) {
@@ -553,7 +552,7 @@ impl OperandParser<'_> {
             return Ok(results);
         }
         loop {
-            let result = parse_typed_name(input, self.module)?;
+            let result = parse_typed_name(input)?;
             let value = self
                 .symbols
                 .define(result.name, self.func, result.location)?;
@@ -576,7 +575,7 @@ impl OperandParser<'_> {
             || (Type::from_scalar_name(input.text()).is_some()
                 && input.peek_kind(1) == Kind::LParen)
         {
-            let ty = parse_type(input, self.module)?;
+            let ty = parse_type(input)?;
             input.expect(Kind::LParen)?;
             let constant = crate::Constant::parse(self, input, Some(ty))?;
             input.expect(Kind::RParen)?;
@@ -655,7 +654,7 @@ impl OperandParser<'_> {
     }
 
     pub(super) fn signature(&mut self, input: &mut Cursor<'_>) -> ParseResult<SigId> {
-        let sig = parse_signature(input, self.module)?;
+        let sig = parse_signature(input)?;
         Ok(self.module.intern_signature(sig))
     }
 }
@@ -695,11 +694,11 @@ struct TypedName<'a> {
     location: Location,
 }
 
-fn parse_typed_name<'a>(input: &mut Cursor<'a>, module: &mut Module) -> ParseResult<TypedName<'a>> {
+fn parse_typed_name<'a>(input: &mut Cursor<'a>) -> ParseResult<TypedName<'a>> {
     let location = input.location();
     let name = input.word()?;
     input.expect(Kind::Colon)?;
-    let ty = parse_type(input, module)?;
+    let ty = parse_type(input)?;
     Ok(TypedName { name, ty, location })
 }
 
@@ -756,23 +755,12 @@ fn parse_opcode(word: &str) -> core::result::Result<(Opcode, &str), String> {
     Ok((opcode, &word[end..]))
 }
 
-fn parse_type(input: &mut Cursor<'_>, module: &mut Module) -> ParseResult<Type> {
+fn parse_type(input: &mut Cursor<'_>) -> ParseResult<Type> {
     let location = input.location();
     let name = input.word()?;
     if !input.eat(Kind::Less) {
         return Type::from_scalar_name(name)
             .ok_or_else(|| location.error(format!("unknown type `{name}`")));
-    }
-    if matches!(name, "owned" | "local" | "shared") {
-        let signature = parse_signature(input, module)?;
-        input.expect(Kind::Greater)?;
-        let id = module.intern_signature(signature);
-        let kind = match name {
-            "owned" => crate::CallableKind::Owned,
-            "local" => crate::CallableKind::Local,
-            _ => crate::CallableKind::Shared,
-        };
-        return Ok(Type::callable(id, kind));
     }
     let base = if name == "mask" {
         Some(Type::BOOL)
@@ -794,12 +782,12 @@ fn parse_type(input: &mut Cursor<'_>, module: &mut Module) -> ParseResult<Type> 
         .ok_or_else(|| location.error(format!("invalid vector type `{name}`")))
 }
 
-fn parse_types(input: &mut Cursor<'_>, module: &mut Module) -> ParseResult<Vec<Type>> {
+fn parse_types(input: &mut Cursor<'_>) -> ParseResult<Vec<Type>> {
     input.expect(Kind::LParen)?;
     let mut types = Vec::new();
     if !input.eat(Kind::RParen) {
         loop {
-            types.push(parse_type(input, module)?);
+            types.push(parse_type(input)?);
             if !input.eat(Kind::Comma) {
                 break;
             }
@@ -809,7 +797,7 @@ fn parse_types(input: &mut Cursor<'_>, module: &mut Module) -> ParseResult<Vec<T
     Ok(types)
 }
 
-fn parse_parameters(input: &mut Cursor<'_>, module: &mut Module) -> ParseResult<(Vec<Type>, bool)> {
+fn parse_parameters(input: &mut Cursor<'_>) -> ParseResult<(Vec<Type>, bool)> {
     input.expect(Kind::LParen)?;
     let mut params = Vec::new();
     if input.eat(Kind::RParen) {
@@ -821,7 +809,7 @@ fn parse_parameters(input: &mut Cursor<'_>, module: &mut Module) -> ParseResult<
             input.expect(Kind::RParen)?;
             return Ok((params, true));
         }
-        params.push(parse_type(input, module)?);
+        params.push(parse_type(input)?);
         if !input.eat(Kind::Comma) {
             input.expect(Kind::RParen)?;
             return Ok((params, false));
@@ -829,17 +817,17 @@ fn parse_parameters(input: &mut Cursor<'_>, module: &mut Module) -> ParseResult<
     }
 }
 
-fn parse_function_returns(input: &mut Cursor<'_>, module: &mut Module) -> ParseResult<Vec<Type>> {
+fn parse_function_returns(input: &mut Cursor<'_>) -> ParseResult<Vec<Type>> {
     if input.is("void") {
         input.advance();
         return Ok(Vec::new());
     }
     if input.kind() == Kind::LParen {
-        return parse_types(input, module);
+        return parse_types(input);
     }
     let mut types = Vec::new();
     loop {
-        types.push(parse_type(input, module)?);
+        types.push(parse_type(input)?);
         if !input.eat(Kind::Comma) {
             break;
         }
@@ -847,16 +835,16 @@ fn parse_function_returns(input: &mut Cursor<'_>, module: &mut Module) -> ParseR
     Ok(types)
 }
 
-fn parse_signature(input: &mut Cursor<'_>, module: &mut Module) -> ParseResult<Signature> {
-    let (params, variadic) = parse_parameters(input, module)?;
+fn parse_signature(input: &mut Cursor<'_>) -> ParseResult<Signature> {
+    let (params, variadic) = parse_parameters(input)?;
     input.expect(Kind::Arrow)?;
     let returns = if input.is("void") {
         input.advance();
         Vec::new()
     } else if input.kind() == Kind::LParen {
-        parse_types(input, module)?
+        parse_types(input)?
     } else {
-        alloc::vec![parse_type(input, module)?]
+        alloc::vec![parse_type(input)?]
     };
     let convention = parse_call_conv(input)?;
     Ok(Signature::new(params, returns, convention).with_variadic(variadic))
@@ -888,10 +876,7 @@ fn is_function_header(input: &mut Cursor<'_>) -> bool {
         && input.peek_is(1, "function")
 }
 
-fn parse_function_header(
-    input: &mut Cursor<'_>,
-    module: &mut Module,
-) -> ParseResult<FunctionHeader> {
+fn parse_function_header(input: &mut Cursor<'_>) -> ParseResult<FunctionHeader> {
     let linkage = parse_linkage(input)?;
     input.keyword("function")?;
     let name = input.word()?.to_string();
@@ -908,11 +893,11 @@ fn parse_function_header(
                 break;
             }
             if input.peek_kind(1) == Kind::Colon {
-                let param = parse_typed_name(input, module)?;
+                let param = parse_typed_name(input)?;
                 names.push((param.name.to_string(), param.location));
                 params.push(param.ty);
             } else {
-                params.push(parse_type(input, module)?);
+                params.push(parse_type(input)?);
             }
             if !input.eat(Kind::Comma) {
                 input.expect(Kind::RParen)?;
@@ -924,7 +909,7 @@ fn parse_function_header(
         return Err(input.error("function parameters must be either all named or all unnamed"));
     }
     let returns = if input.eat(Kind::Arrow) {
-        parse_function_returns(input, module)?
+        parse_function_returns(input)?
     } else {
         Vec::new()
     };
@@ -994,12 +979,11 @@ fn parse_memory_effect(input: &mut Cursor<'_>) -> ParseResult<MemoryEffect> {
 
 fn parse_global(
     input: &mut Cursor<'_>,
-    module: &mut Module,
 ) -> ParseResult<(String, Type, Linkage, Option<crate::GlobalData>)> {
     input.keyword("global")?;
     let name = input.word()?.to_string();
     input.expect(Kind::Colon)?;
-    let ty = parse_type(input, module)?;
+    let ty = parse_type(input)?;
     input.expect(Kind::LParen)?;
     let linkage = parse_linkage(input)?;
     input.expect(Kind::RParen)?;
