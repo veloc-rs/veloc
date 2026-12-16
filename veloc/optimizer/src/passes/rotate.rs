@@ -37,10 +37,12 @@ impl FunctionPass for RotatePass {
             let [latch] = latches[..] else {
                 continue;
             };
-            let header_insts: Vec<_> = f.layout().block_insts(header).collect();
-            let Some((&branch, computations)) = header_insts.split_last() else {
+            let latch_end = f.terminator(latch);
+            if !matches!(f.dfg().inst(latch_end), InstView::Jump { .. }) {
                 continue;
-            };
+            }
+            let header_insts: Vec<_> = f.layout().block_insts(header).collect();
+            let (&branch, computations) = header_insts.split_last().unwrap();
             if computations.len() > 4
                 || !computations
                     .iter()
@@ -75,17 +77,12 @@ impl FunctionPass for RotatePass {
             } else {
                 continue;
             };
-            if body == header
-                || f.cfg().preds(body) != [header]
+            if f.cfg().preds(body) != [header]
                 || f.cfg().preds(exit) != [header]
                 || members
                     .iter()
                     .any(|&b| b != header && f.cfg().succs(b).iter().any(|s| !members.contains(s)))
             {
-                continue;
-            }
-            let latch_end = f.layout().last_inst(latch).unwrap();
-            if !matches!(f.dfg().inst(latch_end),InstView::Jump{dest} if dest.block==header) {
                 continue;
             }
             let mut carried = f.dfg().block_params(header).to_vec();

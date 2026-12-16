@@ -4,29 +4,30 @@
 use crate::{FunctionPass, OptConfig, PassOutcome, Profile};
 use crate::{path_facts::PathFacts, rewrite::Fact};
 use veloc_analyzer::AnalysisManager;
-use veloc_mir::{Block, FuncBody, InstView, ScalarConst, Value};
+use veloc_mir::{Block, EdgeRef, FuncBody, InstView, ScalarConst};
 
 pub struct PredicatePass;
 
-fn incoming_fact(f: &FuncBody, block: Block) -> Option<(Value, bool)> {
-    if block == f.entry_block() {
-        return None;
-    }
+fn incoming_edge(f: &FuncBody, block: Block) -> Option<EdgeRef> {
     let [pred] = f.cfg().preds(block) else {
         return None;
     };
+    let inst = f.terminator(*pred);
     let InstView::Br {
-        condition,
         then_dest,
         else_dest,
-    } = f.dfg().inst(f.layout().last_inst(*pred)?)
+        ..
+    } = f.dfg().inst(inst)
     else {
         return None;
     };
     if then_dest.block == else_dest.block {
         return None;
     }
-    Some((condition, then_dest.block == block))
+    Some(EdgeRef {
+        inst,
+        index: u32::from(else_dest.block == block),
+    })
 }
 
 impl FunctionPass for PredicatePass {
@@ -46,8 +47,8 @@ impl FunctionPass for PredicatePass {
                 continue;
             }
             let checkpoint = facts.checkpoint();
-            if let Some((condition, truth)) = incoming_fact(f, block)
-                && !facts.assume(f, condition, truth)
+            if let Some(edge) = incoming_edge(f, block)
+                && !facts.assume_edge(f.dfg(), edge)
             {
                 facts.restore(checkpoint);
                 continue;
@@ -75,8 +76,7 @@ impl FunctionPass for PredicatePass {
                 match fact {
                     Some(Fact::Constant(c)) => {
                         let result = f.dfg().first_result(inst).unwrap();
-                        let literal = f.edit().constant(c.into());
-                        facts.bind(result, literal);
+                        facts.bind_constant(result, c);
                     }
                     Some(Fact::Range(range)) => {
                         let result = f.dfg().first_result(inst).unwrap();

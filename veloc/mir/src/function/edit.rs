@@ -95,70 +95,60 @@ impl<'a> FuncEditor<'a> {
     }
 
     /// Remove unreachable code as a closed set, including cyclic definitions.
-    pub fn remove_unreachable(&mut self) -> bool {
-        let mut seen = hashbrown::HashSet::new();
-        let mut pending = alloc::vec![self.body.entry_block];
-        while let Some(block) = pending.pop() {
-            if seen.insert(block) {
-                pending.extend_from_slice(self.body.cfg.succs(block));
-            }
-        }
-        let dead: Vec<_> = self
-            .body
-            .layout
-            .block_order()
-            .filter(|b| !seen.contains(b))
-            .collect();
+    /// Return whether any blocks were removed and the live blocks in postorder.
+    pub fn remove_unreachable(&mut self) -> (bool, Vec<Block>) {
+        let (order, dead) = self.body.cfg.prune_unreachable(self.body.entry_block);
         if dead.is_empty() {
-            return false;
+            return (false, order);
         }
         let insts: Vec<_> = dead
             .iter()
             .flat_map(|&b| self.body.layout.block_insts(b))
             .collect();
-        self.erase_insts(&insts);
+        self.body.dfg.remove_insts(&insts);
+        self.body.layout.remove_insts(insts);
         for block in dead {
             self.body.layout.remove_block(block);
         }
-        self.rebuild_cfg();
-        true
+        (true, order)
     }
 
     /// Join a jump and its sole-predecessor successor, substituting parameters.
     pub fn merge_successor(&mut self, block: Block) -> bool {
-        let Some(last) = self.body.layout.last_inst(block) else {
+        let Some(next) = self.body.merge_target(block) else {
             return false;
         };
-        let crate::InstView::Jump { dest } = self.body.dfg.inst(last) else {
-            return false;
-        };
-        let next = dest.block;
-        if next == block || next == self.body.entry_block || self.body.cfg.preds(next) != [block] {
-            return false;
+        self.absorb_successor(block, next);
+        self.body.layout.remove_block(next);
+        self.body.cfg.remove_isolated(next);
+        true
+    }
+
+    /// Move a maximal linear chain into its head. Absorbed blocks remain
+    /// empty and isolated until the caller runs `remove_unreachable`.
+    pub fn absorb_jump_chain(&mut self, head: Block) -> usize {
+        let mut merged = 0;
+        while let Some(next) = self.body.merge_target(head) {
+            self.absorb_successor(head, next);
+            merged += 1;
         }
-        let args = dest.args.to_vec();
-        let params = self.body.dfg.block_params(next).to_vec();
+        merged
+    }
+
+    fn absorb_successor(&mut self, block: Block, next: Block) {
+        let last = self.body.terminator(block);
+        let args = SmallVec::<[Value; 4]>::from_slice(self.body.dfg.operands(last));
+        let params = core::mem::take(&mut self.body.dfg.blocks[next].params);
         for (param, arg) in params.into_iter().zip(args) {
             self.replace_all_uses(param, arg);
         }
-        // Rebuild the CFG once both layout edits are complete.
         self.body.dfg.remove_insts([last]);
         self.body.layout.detach_inst(last);
         while let Some(inst) = self.body.layout.first_inst(next) {
             self.body.layout.detach_inst(inst);
             self.body.layout.append_inst(block, inst);
         }
-        self.body.layout.remove_block(next);
-        self.rebuild_cfg();
-        true
-    }
-
-    fn rebuild_cfg(&mut self) {
-        self.body.cfg = super::ControlFlowGraph::new(self.body.layout.block_order());
-        let blocks: Vec<_> = self.body.layout.block_order().collect();
-        for block in blocks {
-            self.sync_edges(block);
-        }
+        self.body.cfg.absorb_successor(block, next);
     }
 
     /// Construction primitive: incoming arguments may be filled later.
@@ -177,11 +167,7 @@ impl<'a> FuncEditor<'a> {
         let arity = self.body.dfg.block_params(block).len();
         let mut edits = Vec::new();
         for &pred in self.body.cfg.preds(block) {
-            let inst = self
-                .body
-                .layout
-                .last_inst(pred)
-                .expect("terminated predecessor");
+            let inst = self.body.terminator(pred);
             let mut index = 0;
             self.body.dfg.inst(inst).visit_successors(|dest| {
                 let edge = EdgeRef { inst, index };
@@ -322,11 +308,7 @@ impl<'a> FuncEditor<'a> {
     pub fn retain_block_params(&mut self, block: Block, keep: &[bool]) {
         assert_eq!(keep.len(), self.body.dfg.block_params(block).len());
         for &pred in self.body.cfg.preds(block) {
-            let inst = self
-                .body
-                .layout
-                .last_inst(pred)
-                .expect("predecessor has no terminator");
+            let inst = self.body.terminator(pred);
             self.body.dfg.retain_edge_args(inst, block, keep);
         }
         let mut index = 0;
@@ -603,6 +585,7 @@ impl<'a> FuncEditor<'a> {
                 .visit_successors(|call| successors.push(call.block));
         }
         successors.sort_unstable();
+        successors.dedup();
         self.body.cfg.set_successors(block, &successors);
     }
 }

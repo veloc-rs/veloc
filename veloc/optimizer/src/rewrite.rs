@@ -4,7 +4,10 @@
 use crate::passes::expression::{ExprValue, Expressions};
 use crate::range::IntRange;
 use smallvec::SmallVec;
-use veloc_mir::{FuncBody, Inst, InstFields, InstView, Opcode, ScalarConst, Type, Value};
+use veloc_mir::{
+    Block, EdgeRef, FuncBody, Inst, InstFields, InstView, Opcode, ScalarConst, Successor,
+    SuccessorData, Type, Value,
+};
 
 /// A replacement for one instruction result. Operand indices refer to the
 /// original argument order.
@@ -81,6 +84,69 @@ impl Fact {
     }
 }
 
+pub(crate) fn used_outside(f: &FuncBody, block: Block, value: Value) -> bool {
+    f.dfg()
+        .uses(value)
+        .any(|site| f.layout().inst_block(site.inst()) != Some(block))
+}
+
+/// Keep constants symbolic until the complete path is known to be safe.
+pub(crate) struct EdgeTarget {
+    pub dest: SuccessorData,
+    pub constants: SmallVec<[(usize, ScalarConst); 1]>,
+}
+
+impl EdgeTarget {
+    pub fn new(dest: Successor<'_>) -> Self {
+        Self {
+            dest: SuccessorData::new(dest.block, dest.args),
+            constants: SmallVec::new(),
+        }
+    }
+}
+
+/// Inspect the original successor occurrences without copying unchanged edges.
+/// Only committed rewrites intern constants or change use lists.
+pub(crate) fn redirect_edges(
+    f: &mut FuncBody,
+    inst: Inst,
+    mut trace: impl FnMut(&FuncBody, EdgeRef, Successor<'_>) -> Option<EdgeTarget>,
+) -> u64 {
+    let mut edits = SmallVec::<[_; 2]>::new();
+    let mut index = 0;
+    f.dfg().inst(inst).visit_successors(|dest| {
+        let edge = EdgeRef { inst, index };
+        if let Some(target) = trace(f, edge, dest) {
+            edits.push((edge, target));
+        }
+        index += 1;
+    });
+    for (_, target) in &mut edits {
+        for &(i, c) in &target.constants {
+            target.dest.args[i] = f.edit().constant(c.into());
+        }
+    }
+    let count = edits.len() as u64;
+    match edits.as_slice() {
+        [] => {}
+        [(edge, target)] => f
+            .edit()
+            .redirect_edge(*edge, target.dest.block, &target.dest.args),
+        _ => {
+            // Resize operands and synchronize adjacency once for the whole table.
+            let mut pending = edits.into_iter().peekable();
+            let mut index = 0;
+            f.edit().edit_successors(inst, |dest| {
+                if let Some((_, target)) = pending.next_if(|(edge, _)| edge.index == index) {
+                    *dest = target.dest;
+                }
+                index += 1;
+            });
+        }
+    }
+    count
+}
+
 /// Executable successor knowledge; Unknown selectors must not activate edges.
 pub(crate) enum Successors {
     Pending,
@@ -143,17 +209,39 @@ pub fn fold_inst(
     inst: Inst,
     constant: impl FnMut(Value) -> Option<ScalarConst>,
 ) -> Option<SmallVec<[Fold; 2]>> {
+    if !can_fold(dfg.opcode(inst)) {
+        return None;
+    }
+    fold_with_args(dfg, inst, dfg.operands(inst), constant)
+}
+
+pub(crate) fn fold_with(
+    dfg: &veloc_mir::dfg::DataFlowGraph,
+    inst: Inst,
+    resolve: impl FnMut(Value) -> Value,
+    constant: impl FnMut(Value) -> Option<ScalarConst>,
+) -> Option<SmallVec<[Fold; 2]>> {
+    if !can_fold(dfg.opcode(inst)) {
+        return None;
+    }
+    let args: SmallVec<[Value; 4]> = dfg.operands(inst).iter().copied().map(resolve).collect();
+    fold_with_args(dfg, inst, &args, constant)
+}
+
+/// Use the original instruction's fields and result types with substituted
+/// operands. Fold::Operand still indexes the supplied argument order.
+fn fold_with_args(
+    dfg: &veloc_mir::dfg::DataFlowGraph,
+    inst: Inst,
+    args: &[Value],
+    constant: impl FnMut(Value) -> Option<ScalarConst>,
+) -> Option<SmallVec<[Fold; 2]>> {
     let results: SmallVec<[Type; 2]> = dfg
         .inst_results(inst)
         .iter()
         .map(|&v| dfg.value_type(v))
         .collect();
-    fold(
-        dfg.inst_fields(inst),
-        dfg.operands(inst),
-        &results,
-        constant,
-    )
+    fold(dfg.inst_fields(inst), args, &results, constant)
 }
 
 /// Facts available to generated guards and replacement recipes.

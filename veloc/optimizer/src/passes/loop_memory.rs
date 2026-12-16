@@ -17,18 +17,16 @@ impl FunctionPass for LoopMemoryPass {
         let loops = LoopInfo::compute(f.cfg(), &dom);
         let mut changed = 0;
         for &(latch, header) in loops.backedges() {
-            if latch == header
-                || f.cfg().preds(latch) != [header]
-                || f.cfg().succs(latch) != [header]
-            {
+            if f.cfg().preds(latch) != [header] || f.cfg().succs(latch) != [header] {
                 continue;
             }
             let preds = f.cfg().preds(header);
             if preds.len() != 2 {
                 continue;
             }
+            // A reachable header needs an incoming edge outside the backedge.
             let entry = *preds.iter().find(|&&b| b != latch).unwrap();
-            if dom.dominates(header, entry) || f.cfg().succs(entry) != [header] {
+            if f.cfg().succs(entry) != [header] {
                 continue;
             }
             let insts: Vec<_> = f
@@ -121,7 +119,7 @@ impl FunctionPass for LoopMemoryPass {
             let Some(initial) = initial else {
                 continue;
             };
-            let entry_jump = f.layout().last_inst(entry).unwrap();
+            let entry_jump = f.terminator(entry);
             let param = f.edit().add_param(header, ty, |edge| {
                 if edge.inst == entry_jump {
                     initial

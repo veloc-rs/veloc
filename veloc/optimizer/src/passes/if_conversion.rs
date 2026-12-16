@@ -19,9 +19,7 @@ impl FunctionPass for IfConversionPass {
         let mut conditions = 0;
         let mut diamonds = 0;
         for block in blocks {
-            let Some(last) = f.layout().last_inst(block) else {
-                continue;
-            };
+            let last = f.terminator(block);
             if common_destination(f, last) {
                 conditions += 1;
             }
@@ -143,7 +141,6 @@ fn diamond(f: &mut FuncBody, branch: Inst) -> bool {
     else {
         return false;
     };
-    let condition = condition;
     let yes = SuccessorData::new(then_dest.block, then_dest.args);
     let no = SuccessorData::new(else_dest.block, else_dest.args);
     let parent = f.layout().inst_block(branch).unwrap();
@@ -153,24 +150,23 @@ fn diamond(f: &mut FuncBody, branch: Inst) -> bool {
         None
     } else {
         let arm = |edge: &SuccessorData| {
-            if edge.block == parent || f.cfg().preds(edge.block) != [parent] {
+            if f.cfg().preds(edge.block) != [parent] {
                 return None;
             }
-            let insts: Vec<_> = f.layout().block_insts(edge.block).collect();
-            let (&last, body) = insts.split_last()?;
-            let InstView::Jump { dest } = f.dfg().inst(last) else {
+            let mut body = f.layout().block_insts(edge.block);
+            let InstView::Jump { dest } = f.dfg().inst(body.next_back().unwrap()) else {
                 return None;
             };
-            if body.len() > 3 || !body.iter().all(|&i| f.dfg().inst(i).can_speculate()) {
+            const MAX_ARM_INSTS: usize = 3;
+            let body: Vec<_> = body.take(MAX_ARM_INSTS + 1).collect();
+            if body.len() > MAX_ARM_INSTS || !body.iter().all(|&i| f.dfg().inst(i).can_speculate())
+            {
                 return None;
             }
-            Some((body.to_vec(), SuccessorData::new(dest.block, dest.args)))
+            Some((body, SuccessorData::new(dest.block, dest.args)))
         };
         let arms = match (arm(&yes), arm(&no)) {
-            (Some(a), Some(b))
-                if a.1.block == b.1.block
-                    && ![parent, yes.block, no.block].contains(&a.1.block) =>
-            {
+            (Some(a), Some(b)) if a.1.block == b.1.block && a.1.block != parent => {
                 vec![a, b]
             }
             (Some(a), _) if a.1.block == no.block => vec![a, (Vec::new(), no.clone())],

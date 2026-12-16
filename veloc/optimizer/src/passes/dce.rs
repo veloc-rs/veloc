@@ -83,14 +83,12 @@ impl Liveness {
         let mut live = Self::default();
         let mut incoming = SecondaryMap::<Value, Vec<Value>>::new();
         for block in func.layout().block_order() {
-            if let Some(terminator) = func.layout().last_inst(block) {
-                func.dfg().inst(terminator).visit_successors(|edge| {
-                    for (&param, &arg) in func.dfg().block_params(edge.block).iter().zip(edge.args)
-                    {
-                        incoming[param].push(arg);
-                    }
-                });
-            }
+            let terminator = func.terminator(block);
+            func.dfg().inst(terminator).visit_successors(|edge| {
+                for (&param, &arg) in func.dfg().block_params(edge.block).iter().zip(edge.args) {
+                    incoming[param].push(arg);
+                }
+            });
             for inst in func.layout().block_insts(block) {
                 // Preserve control flow, observable effects and potentially trapping operations.
                 let view = func.dfg().inst(inst);

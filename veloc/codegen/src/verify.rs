@@ -6,7 +6,7 @@ use crate::{
 };
 use hashbrown::{HashMap, HashSet};
 use smallvec::SmallVec;
-use std::{format, vec::Vec};
+use std::format;
 use veloc_lir::BlockId as Block;
 #[cfg(test)]
 use veloc_lir::InstBuild;
@@ -15,7 +15,7 @@ use veloc_lir::{MachineFunction, Reg, Type};
 
 /// Selected code has ordinary SSA values, physical state, and call-frame boundaries.
 pub fn verify_selected(f: &MachineFunction, target: &dyn TargetInstructions) -> Result<()> {
-    verify(f, target)?;
+    verify_ssa(f, target)?;
     verify_state_operands(f, target)?;
     verify_entry_bindings(f)?;
     for block in f.blocks() {
@@ -130,12 +130,17 @@ fn verify_entry_block(f: &MachineFunction, cfg: &crate::analysis::CfgInfo) -> Re
 }
 
 pub fn verify(f: &MachineFunction, target: &dyn TargetInstructions) -> Result<()> {
-    verify_call_frames(f, target)?;
-    let fail = |message| Error::codegen(format!("machine SSA in {}: {message}", f.name));
-    f.check_refs().map_err(|e| fail(e.into()))?;
+    verify_ssa(f, target)?;
     if !f.entry_bindings().is_empty() {
         verify_entry_bindings(f)?;
     }
+    Ok(())
+}
+
+fn verify_ssa(f: &MachineFunction, target: &dyn TargetInstructions) -> Result<()> {
+    verify_call_frames(f, target)?;
+    let fail = |message| Error::codegen(format!("machine SSA in {}: {message}", f.name));
+    f.check_refs().map_err(|e| fail(e.into()))?;
     let mut defs = HashMap::new();
     let mut blocks = HashSet::new();
     let mut instructions = HashSet::new();
@@ -213,17 +218,10 @@ pub fn verify(f: &MachineFunction, target: &dyn TargetInstructions) -> Result<()
         }
     }
     let mut analyses = FunctionAnalysisCtx::default();
-    let cfg = analyses.cfg(f, target).clone();
-    verify_entry_block(f, &cfg)?;
-    let mut reachable = HashSet::new();
-    let mut pending: Vec<_> = std::vec![f.entry_block()];
-    while let Some(block) = pending.pop() {
-        if reachable.insert(block) {
-            pending.extend_from_slice(cfg.succs(block));
-        }
-    }
+    verify_entry_block(f, analyses.cfg(f, target))?;
     let dom = analyses.dominators(f, target);
     for block in f.blocks() {
+        let reachable = dom.is_reachable(block);
         let falls_through = f
             .layout()
             .last_inst(block)
@@ -244,11 +242,7 @@ pub fn verify(f: &MachineFunction, target: &dyn TargetInstructions) -> Result<()
                 let &(owner, pos) = defs
                     .get(&reg)
                     .ok_or_else(|| fail(format!("undefined {reg:?} used by {id:?}")))?;
-                if (owner == block && pos >= index + 1)
-                    || (owner != block
-                        && reachable.contains(&block)
-                        && !dom.dominates(owner, block))
-                {
+                if (owner == block && pos > index) || (reachable && !dom.dominates(owner, block)) {
                     return Err(fail(format!(
                         "definition of {reg:?} does not dominate {id:?}"
                     )));
@@ -380,7 +374,7 @@ pub(crate) fn verify_call_frames(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::string::ToString;
+    use std::{string::ToString, vec::Vec};
     use veloc_lir::Type;
 
     #[test]

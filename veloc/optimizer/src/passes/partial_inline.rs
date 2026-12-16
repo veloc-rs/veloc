@@ -68,11 +68,8 @@ impl ModulePass for PartialInlinePass {
 
 fn shape(f: &FuncBody) -> Option<Shape> {
     let entry = f.entry_block();
-    if !f.cfg().preds(entry).is_empty() {
-        return None;
-    }
     let insts: Vec<_> = f.layout().block_insts(entry).collect();
-    let (&branch, entry_insts) = insts.split_last()?;
+    let (&branch, entry_insts) = insts.split_last().unwrap();
     if entry_insts.len() > 8
         || !entry_insts.iter().all(|&i| {
             let view = f.dfg().inst(i);
@@ -91,25 +88,21 @@ fn shape(f: &FuncBody) -> Option<Shape> {
         return None;
     };
     let early_return = |block: Block| {
-        if block == entry || f.cfg().preds(block) != [entry] {
+        if f.cfg().preds(block) != [entry] {
             return false;
         }
-        let insts: Vec<_> = f.layout().block_insts(block).collect();
-        let Some((&last, work)) = insts.split_last() else {
-            return false;
-        };
+        let mut insts = f.layout().block_insts(block);
+        let last = insts.next_back().unwrap();
         matches!(f.dfg().inst(last), InstView::Return { .. })
-            && work.len() <= 8
-            && work.iter().all(|&i| f.dfg().inst(i).can_speculate())
+            && insts
+                .enumerate()
+                .all(|(i, inst)| i < 8 && f.dfg().inst(inst).can_speculate())
     };
     let (fast, cold) = match (early_return(then_dest.block), early_return(else_dest.block)) {
         (true, false) => (then_dest.block, else_dest),
         (false, true) => (else_dest.block, then_dest),
         _ => return None,
     };
-    if cold.block == entry {
-        return None;
-    }
     // Stack addresses cannot be transported across the new call boundary.
     // Small bodies are better handled by ordinary full inlining.
     let all: Vec<_> = f

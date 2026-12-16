@@ -102,7 +102,53 @@ impl<B: EntityRef> ControlFlowGraph<B> {
         self.edges[block].succs = old;
     }
 
+    /// Transfer the outgoing edges of a sole-predecessor successor to its
+    /// predecessor. Leave the successor isolated for bulk removal.
+    pub fn absorb_successor(&mut self, from: B, to: B) {
+        debug_assert!(from != to && self.succs(from) == [to] && self.preds(to) == [from]);
+        self.edges[to].preds.clear();
+        let outgoing = core::mem::take(&mut self.edges[to].succs);
+        for &succ in &outgoing {
+            let pred = self.edges[succ]
+                .preds
+                .iter_mut()
+                .find(|p| **p == to)
+                .expect("missing predecessor");
+            *pred = from;
+        }
+        self.edges[from].succs = outgoing;
+    }
+
+    pub fn remove_isolated(&mut self, block: B) {
+        debug_assert!(self.preds(block).is_empty() && self.succs(block).is_empty());
+        self.edges[block] = Edges::default();
+        self.blocks.retain(|&b| b != block);
+    }
+
+    /// Drop dead blocks and return (live postorder, removed blocks).
+    pub fn prune_unreachable(&mut self, entry: B) -> (Vec<B>, Vec<B>) {
+        let (order, seen) = self.post_order(entry);
+        let mut dead = Vec::new();
+        if order.len() != self.blocks.len() {
+            self.blocks.retain(|&block| {
+                if seen[block] {
+                    // Live blocks cannot have dead successors.
+                    self.edges[block].preds.retain(|&pred| seen[pred]);
+                } else {
+                    self.edges[block] = Edges::default();
+                    dead.push(block);
+                }
+                seen[block]
+            });
+        }
+        (order, dead)
+    }
+
     pub fn compute_post_order(&self, entry: B) -> Vec<B> {
+        self.post_order(entry).0
+    }
+
+    fn post_order(&self, entry: B) -> (Vec<B>, SecondaryMap<B, bool>) {
         let mut seen = SecondaryMap::<B, bool>::new();
         let mut order = Vec::new();
         let mut pending = vec![(entry, false)];
@@ -115,7 +161,7 @@ impl<B: EntityRef> ControlFlowGraph<B> {
                 pending.extend(self.succs(block).iter().rev().map(|&b| (b, false)));
             }
         }
-        order
+        (order, seen)
     }
 
     pub fn compute_rpo(&self, entry: B) -> Vec<B> {

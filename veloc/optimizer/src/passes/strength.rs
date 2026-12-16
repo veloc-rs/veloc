@@ -46,13 +46,11 @@ impl FunctionPass for StrengthPass {
                     && (f.dfg().as_scalar_const(factor).is_some()
                         || f.cfg().preds(header).iter().any(|&p| {
                             let mut update = false;
-                            f.dfg()
-                                .inst(f.layout().last_inst(p).unwrap())
-                                .visit_successors(|e| {
-                                    if e.block == header && e.args[position] == result {
-                                        update = true;
-                                    }
-                                });
+                            f.dfg().inst(f.terminator(p)).visit_successors(|e| {
+                                if e.block == header && e.args[position] == result {
+                                    update = true;
+                                }
+                            });
                             update
                         }))
                 {
@@ -74,7 +72,7 @@ impl FunctionPass for StrengthPass {
                 let mut valid = true;
                 let mut backs = 0;
                 for pred in preds {
-                    let last = f.layout().last_inst(pred).unwrap();
+                    let last = f.terminator(pred);
                     let mut index = 0;
                     f.dfg().inst(last).visit_successors(|edge| {
                         if edge.block == header {
@@ -118,7 +116,7 @@ impl FunctionPass for StrengthPass {
                 let ty = f.dfg().value_type(induction);
                 let product = f.dfg().first_result(inst).unwrap();
                 let recurrence = f.edit().append_block_param(header, ty);
-                let anchor = f.layout().last_inst(entry).unwrap();
+                let anchor = f.terminator(entry);
                 for (edge, start, step, mut args) in edges {
                     let next = if let Some(step) = step {
                         let increment = if op == Opcode::IMul {

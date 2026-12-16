@@ -2,18 +2,18 @@
 //! published as SCCP's Unknown. Undo records keep sibling paths independent.
 use crate::{range::IntRange, rewrite::Fact};
 use hashbrown::HashMap;
-use veloc_mir::{FuncBody, InstView, IntCC, ScalarConst, Value, dfg::DataFlowGraph};
+use veloc_mir::{EdgeRef, InstView, IntCC, ScalarConst, Value, dfg::DataFlowGraph};
 
 enum Undo {
     Value(Value, Option<Value>),
-    Range(Value, Option<IntRange>),
+    Fact(Value, Option<Fact>),
     Comparison,
 }
 
 #[derive(Default)]
 pub(crate) struct PathFacts {
     values: HashMap<Value, Value>,
-    ranges: HashMap<Value, IntRange>,
+    facts: HashMap<Value, Fact>,
     comparisons: Vec<(IntCC, [Value; 2])>,
     undo: Vec<Undo>,
 }
@@ -43,7 +43,18 @@ impl PathFacts {
         if let Some(c) = dfg.as_scalar_const(value) {
             return Fact::Constant(c);
         }
-        self.ranges.get(&value).map_or(Fact::Varying, |r| r.fact())
+        self.facts.get(&value).copied().unwrap_or(Fact::Varying)
+    }
+
+    fn record(&mut self, value: Value, fact: Fact) {
+        if self.facts.get(&value) != Some(&fact) {
+            let old = self.facts.insert(value, fact);
+            self.undo.push(Undo::Fact(value, old));
+        }
+    }
+
+    pub(crate) fn bind_constant(&mut self, value: Value, literal: ScalarConst) {
+        self.record(self.resolve(value), Fact::Constant(literal));
     }
 
     pub(crate) fn refine(&mut self, dfg: &DataFlowGraph, value: Value, allowed: IntRange) -> bool {
@@ -56,10 +67,7 @@ impl PathFacts {
         if range.is_empty() {
             return false;
         }
-        if self.ranges.get(&value) != Some(&range) {
-            let old = self.ranges.insert(value, range);
-            self.undo.push(Undo::Range(value, old));
-        }
+        self.record(value, range.fact());
         true
     }
 
@@ -88,16 +96,26 @@ impl PathFacts {
         a?.compare(kind, &b?)
     }
 
-    pub(crate) fn assume(&mut self, f: &mut FuncBody, condition: Value, truth: bool) -> bool {
-        if let Some(c) = self.fact(f.dfg(), condition).constant()
+    /// Facts are scoped to an edge occurrence, including parallel table cases.
+    pub(crate) fn assume_edge(&mut self, dfg: &DataFlowGraph, edge: EdgeRef) -> bool {
+        match dfg.inst(edge.inst) {
+            InstView::Br { condition, .. } => self.assume(dfg, condition, edge.index == 0),
+            // The last successor is the default, not a single case value.
+            InstView::BrTable { index, table } if (edge.index as usize) < table.len() - 1 => {
+                self.refine(dfg, index, IntRange::constant(edge.index.into()).unwrap())
+            }
+            _ => true,
+        }
+    }
+
+    fn assume(&mut self, dfg: &DataFlowGraph, condition: Value, truth: bool) -> bool {
+        if let Some(c) = self.fact(dfg, condition).constant()
             && (c.to_bits() != 0) != truth
         {
             return false;
         }
-        let literal = f.edit().constant(ScalarConst::from(truth).into());
-        self.bind(condition, literal);
+        self.bind_constant(condition, truth.into());
 
-        let dfg = f.dfg();
         let Some(InstView::IntCompare { kind, args }) = dfg.value_inst_view(condition) else {
             return true;
         };
@@ -149,7 +167,7 @@ impl PathFacts {
         while self.undo.len() > checkpoint {
             match self.undo.pop().unwrap() {
                 Undo::Value(value, old) => restore_entry(&mut self.values, value, old),
-                Undo::Range(value, old) => restore_entry(&mut self.ranges, value, old),
+                Undo::Fact(value, old) => restore_entry(&mut self.facts, value, old),
                 Undo::Comparison => {
                     self.comparisons.pop();
                 }

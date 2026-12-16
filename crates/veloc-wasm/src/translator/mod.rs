@@ -415,39 +415,16 @@ impl<'a> WasmTranslator<'a> {
     }
 
     fn ensure_type(&mut self, v: Value, ty: VelocType) -> Value {
-        let v_ty = self.builder.ins().value_type(v);
-        if v_ty == ty {
-            return v;
-        }
-
-        match ty {
-            VelocType::I32 => {
-                if v_ty == VelocType::BOOL {
-                    self.builder.ins().extendu(v, VelocType::I32)
-                } else if v_ty == VelocType::I64 || v_ty == VelocType::PTR {
-                    self.builder.ins().wrap(v, VelocType::I32)
-                } else {
-                    v // Fallback
-                }
-            }
-            VelocType::I64 => {
-                if v_ty == VelocType::BOOL {
-                    self.builder.ins().extendu(v, VelocType::I64)
-                } else if v_ty == VelocType::I32 {
-                    self.builder.ins().extendu(v, VelocType::I64)
-                } else if v_ty == VelocType::PTR {
-                    self.builder.ins().ptrtoint(v, VelocType::I64)
-                } else {
-                    v
-                }
-            }
-            VelocType::BOOL => self.as_cond(v),
-            VelocType::PTR => {
-                if v_ty == VelocType::I64 {
-                    self.builder.ins().inttoptr(v)
-                } else {
-                    v
-                }
+        let from = self.builder.ins().value_type(v);
+        match (from, ty) {
+            (VelocType::BOOL, VelocType::I32 | VelocType::I64)
+            | (VelocType::I32, VelocType::I64) => self.builder.ins().extendu(v, ty),
+            (VelocType::I64 | VelocType::PTR, VelocType::I32) => self.builder.ins().wrap(v, ty),
+            (VelocType::PTR, VelocType::I64) => self.builder.ins().ptrtoint(v, ty),
+            (VelocType::I64, VelocType::PTR) => self.builder.ins().inttoptr(v),
+            (_, VelocType::BOOL) if from != VelocType::BOOL => {
+                let zero = self.zero_const(from);
+                self.builder.ins().icmp(veloc::mir::IntCC::Ne, v, zero)
             }
             _ => v,
         }
@@ -462,18 +439,7 @@ impl<'a> WasmTranslator<'a> {
     }
 
     fn pop_cond(&mut self) -> Value {
-        let val = self.pop();
-        self.as_cond(val)
-    }
-
-    fn as_cond(&mut self, val: Value) -> Value {
-        let ty = self.builder.ins().value_type(val);
-        if ty == VelocType::BOOL {
-            val
-        } else {
-            let zero = self.zero_const(ty);
-            self.builder.ins().icmp(veloc::mir::IntCC::Ne, val, zero)
-        }
+        self.pop_typed(VelocType::BOOL)
     }
 
     fn zero_const(&mut self, ty: VelocType) -> Value {

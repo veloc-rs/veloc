@@ -732,7 +732,7 @@ fn parse_alignment(value: &str, suffix: &str, location: Location) -> ParseResult
     let alignment = value
         .parse::<u32>()
         .map_err(|_| location.error(format!("invalid alignment `{suffix}`")))?;
-    if alignment == 0 || !alignment.is_power_of_two() {
+    if !alignment.is_power_of_two() {
         return Err(location.error(format!(
             "alignment must be a non-zero power of two: {alignment}"
         )));

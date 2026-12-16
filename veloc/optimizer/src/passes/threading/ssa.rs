@@ -2,7 +2,7 @@
 //! Function inputs and literals remain globally available. Other values travel
 //! through block parameters, so each cloned block can be remapped independently.
 use hashbrown::HashMap;
-use veloc_mir::{Block, FuncBody, Value, ValueDef, function::EdgeRef};
+use veloc_mir::{Block, FuncBody, Value, function::EdgeRef};
 
 pub(super) fn localize(f: &mut FuncBody) -> Vec<(Value, Value)> {
     let definitions: Vec<_> = f
@@ -60,7 +60,7 @@ pub(super) fn localize(f: &mut FuncBody) -> Vec<(Value, Value)> {
                     &mut pending,
                     &mut transported,
                 );
-                let inst = f.layout().last_inst(pred).expect("terminated predecessor");
+                let inst = f.terminator(pred);
                 let mut edges = Vec::new();
                 let mut index = 0;
                 f.dfg().inst(inst).visit_successors(|edge| {
@@ -91,13 +91,6 @@ fn read(
     if let Some(&value) = available.get(&block) {
         return value;
     }
-    // A valid SSA definition dominates its uses. Backward propagation must
-    // reach that definition before reaching function entry or a dead root.
-    assert!(block != f.entry_block() && !f.cfg().preds(block).is_empty());
-    debug_assert!(!matches!(
-        f.dfg().value_def(original),
-        ValueDef::Const(_) | ValueDef::StackSlot { .. } | ValueDef::FunctionParam(_)
-    ));
     let ty = f.dfg().value_type(original);
     let param = f.edit().append_block_param(block, ty);
     // Publish before following predecessors, breaking cycles without recursion.

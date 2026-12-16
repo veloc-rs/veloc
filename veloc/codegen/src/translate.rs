@@ -83,7 +83,7 @@ impl<'a> FuncTranslator<'a> {
         func: &'a veloc_mir::FuncBody,
         mmodule: &'a mut MachineModule,
     ) -> Self {
-        let block_count = func.layout().block_order().count();
+        let block_count = func.layout().len();
         let inst_count = func.dfg().instructions().len();
         // Selection appends stable target instruction IDs before invalidating
         // their generic roots, so the final ID space is normally near 2x MIR.
@@ -121,21 +121,15 @@ impl<'a> FuncTranslator<'a> {
 
         // Allocate LIR identities independently; all edges use this explicit map.
         let entry = func.entry_block();
-        let order = || {
-            core::iter::once(entry)
-                .chain(func.layout().block_order().filter(|&block| block != entry))
-        };
-        for block in order() {
-            self.block_map[block] = Some(if block == entry {
-                self.mfunc.entry_block()
-            } else {
-                self.mfunc.editor().create_block()
-            });
+        let others = || func.layout().block_order().filter(|&block| block != entry);
+        let mentry = self.mfunc.entry_block();
+        self.block_map[entry] = Some(mentry);
+        for block in others() {
+            self.block_map[block] = Some(self.mfunc.editor().create_block());
         }
         for &value in func.params() {
             self.mfunc.editor().append_param(self.value_map[value]);
         }
-        let mentry = self.mfunc.entry_block();
         let mut positions = veloc_mir::function::InstOrder::default();
         let mut reusable = hashbrown::HashMap::new();
         for (value, size, align) in func.used_stack_slots() {
@@ -161,7 +155,7 @@ impl<'a> FuncTranslator<'a> {
                 .at_end(mentry)
                 .stack_addr(self.value_map[value], slot);
         }
-        for block_id in order() {
+        for block_id in core::iter::once(entry).chain(others()) {
             let mblock = self.block_map[block_id].unwrap();
             for &value in func.dfg().block_params(block_id) {
                 self.mfunc

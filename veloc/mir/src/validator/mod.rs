@@ -53,20 +53,20 @@ impl FunctionRef<'_> {
     }
 
     fn validate_body(&self, module: &Module) -> Result<()> {
-        if module.signatures().get(self.decl.signature).is_none() {
-            return self.fail("unknown function signature".into());
-        }
+        let Some(signature) = module.signatures().get(self.decl.signature) else {
+            return fail("unknown function signature".into());
+        };
         let Some(body) = self.body else {
             return Ok(());
         };
-        let structure = control::Structure::check(self, module)?;
+        let structure = control::Structure::check(body, signature.params())?;
         let context = VerifyContext::new(module, self);
         for block in body.layout().block_order() {
             for inst in body.layout().block_insts(block) {
                 self.validate_inst(module, inst, &context)?;
             }
         }
-        structure.check_ssa(self)
+        structure.check_ssa(body)
     }
 
     fn validate_inst(
@@ -80,7 +80,7 @@ impl FunctionRef<'_> {
         let opcode = data.opcode();
 
         if !data.matches_format(opcode.format()) {
-            return self.fail(alloc::format!(
+            return fail(alloc::format!(
                 "{} at {:?} is stored in an incompatible instruction format",
                 opcode.mnemonic(),
                 inst
@@ -149,7 +149,7 @@ impl FunctionRef<'_> {
     ) -> Result<()> {
         let body = self.body.expect("defined function");
         if values.len() < expected.len() || (!variadic && values.len() != expected.len()) {
-            return self.fail(alloc::format!(
+            return fail(alloc::format!(
                 "{} {} count mismatch: expected {}, got {}",
                 name,
                 role,
@@ -160,7 +160,7 @@ impl FunctionRef<'_> {
         for (index, (&value, expected)) in values.iter().zip(expected).enumerate() {
             let got = body.dfg().value_type(value);
             if got != expected {
-                return self.fail(alloc::format!(
+                return fail(alloc::format!(
                     "{} {} {} type mismatch: expected {}, got {}",
                     name,
                     role,
@@ -184,10 +184,10 @@ impl FunctionRef<'_> {
             false,
         )
     }
+}
 
-    fn fail<T>(&self, message: String) -> Result<T> {
-        Err(ValidationError::Other(message).into())
-    }
+fn fail<T>(message: String) -> Result<T> {
+    Err(ValidationError::Other(message).into())
 }
 
 #[cfg(test)]
@@ -270,10 +270,12 @@ mod tests {
         let func = module.declare_function("empty-table".into(), sig, Linkage::Local, Default::default());
         {
             let mut builder = module.define(func);
-            let entry = builder.func().entry_block();
-            let default = crate::SuccessorData::new(entry, &[]);
+            let exit = builder.create_block();
+            let default = crate::SuccessorData::new(exit, &[]);
             let index = builder.ins().i32const(0);
             builder.ins().br_table(index, default, &[]);
+            builder.switch_to_block(exit);
+            builder.ins().ret(&[]);
         }
         module.validate().unwrap();
         let mut module = module.build();

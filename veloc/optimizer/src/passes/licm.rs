@@ -60,7 +60,7 @@ impl FunctionPass for LicmPass {
                 continue;
             };
             if f.cfg().succs(preheader) != [header] {
-                let branch = f.layout().last_inst(preheader).unwrap();
+                let branch = f.terminator(preheader);
                 let mut incoming = Vec::new();
                 let mut index = 0;
                 f.dfg().inst(branch).visit_successors(|edge| {
@@ -87,7 +87,7 @@ impl FunctionPass for LicmPass {
                 changed += 1;
             }
             let dom = DominatorTree::compute(f.cfg(), f.entry_block());
-            let anchor = f.layout().last_inst(preheader).unwrap();
+            let anchor = f.terminator(preheader);
             let mut candidates: Vec<_> = f
                 .layout()
                 .block_order()

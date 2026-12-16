@@ -1,7 +1,7 @@
 //! Functions, block layout and structural editing.
 
 use crate::dfg::DataFlowGraph;
-use crate::{Block, Linkage, SigId, Value};
+use crate::{Block, Inst, Linkage, SigId, Value};
 use alloc::string::String;
 
 mod edit;
@@ -104,6 +104,22 @@ impl FuncBody {
     pub fn cfg(&self) -> &ControlFlowGraph {
         &self.cfg
     }
+
+    /// Last instruction of a complete MIR block.
+    pub fn terminator(&self, block: Block) -> Inst {
+        self.layout.last_inst(block).expect("terminated block")
+    }
+
+    /// Target of a non-self jump, if this block is its only predecessor.
+    pub fn merge_target(&self, block: Block) -> Option<Block> {
+        let last = self.layout.last_inst(block)?;
+        let crate::InstView::Jump { dest } = self.dfg.inst(last) else {
+            return None;
+        };
+        let next = dest.block;
+        (next != block && self.cfg.preds(next) == [block]).then_some(next)
+    }
+
     /// Function entry. Valid MIR has no control-flow edges into this block;
     /// it has no block parameters. Function inputs are stored separately.
     pub fn entry_block(&self) -> Block {

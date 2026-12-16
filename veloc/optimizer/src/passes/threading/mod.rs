@@ -1,11 +1,11 @@
-//! Specialize small dispatch paths on constant incoming block arguments.
-//! Only closed, constant-fed parameter networks of branch tables seed the
-//! transformation. Ordinary induction variables do not trigger loop unrolling.
+//! Thread predictable edges without cloning, then specialize small dispatch
+//! paths. Only closed, constant-fed table parameters seed block duplication.
 mod ssa;
+mod trace;
 
+use super::BlockWorklist;
 use crate::{FunctionPass, OptConfig, PassOutcome, Profile, rewrite};
 use hashbrown::{HashMap, HashSet};
-use std::collections::VecDeque;
 use veloc_analyzer::AnalysisManager;
 use veloc_mir::{
     Block, FuncBody, Inst, InstView, SuccessorData, Value, ValueDef, function::EdgeRef,
@@ -20,7 +20,7 @@ fn state_parameters(f: &FuncBody) -> HashSet<Value> {
     let mut inputs = HashMap::<Value, Vec<Value>>::new();
     let mut selectors = Vec::new();
     for block in f.layout().block_order() {
-        let inst = f.layout().last_inst(block).expect("terminated block");
+        let inst = f.terminator(block);
         let view = f.dfg().inst(inst);
         if let InstView::BrTable { index, .. } = view {
             selectors.push(index);
@@ -65,23 +65,6 @@ struct Version {
     constants: Vec<(Value, Value)>,
 }
 
-struct Work {
-    queue: VecDeque<Block>,
-    queued: HashSet<Block>,
-}
-impl Work {
-    fn push(&mut self, block: Block) {
-        if self.queued.insert(block) {
-            self.queue.push_back(block);
-        }
-    }
-    fn pop(&mut self) -> Option<Block> {
-        let block = self.queue.pop_front()?;
-        self.queued.remove(&block);
-        Some(block)
-    }
-}
-
 impl FunctionPass for ThreadingPass {
     fn reuse_key(&self) -> Option<core::any::TypeId> {
         Some(core::any::TypeId::of::<Self>())
@@ -90,14 +73,21 @@ impl FunctionPass for ThreadingPass {
         "ThreadingPass"
     }
     fn run(&self, am: &mut AnalysisManager<'_>, _: &OptConfig, profile: &Profile) -> PassOutcome {
-        let mut states = state_parameters(am.function());
-        if states.is_empty() {
-            return PassOutcome::Unchanged;
-        }
+        let decls = am.decls();
         let f = am.function_mut();
         // Dead blocks need not obey inter-block dominance. Remove them before
         // tracing live definitions backward through predecessor edges.
-        let mut changed = f.edit().remove_unreachable();
+        let (mut changed, _) = f.edit().remove_unreachable();
+        let bypassed = trace::run(f, decls);
+        profile.count("threading.bypassed", bypassed);
+        if bypassed != 0 {
+            changed = true;
+            f.edit().remove_unreachable();
+        }
+        let mut states = state_parameters(f);
+        if states.is_empty() {
+            return PassOutcome::from(changed);
+        }
         let initial = f
             .layout()
             .block_order()
@@ -115,13 +105,7 @@ impl FunctionPass for ThreadingPass {
             }
         }
         let original: HashSet<_> = f.layout().block_order().collect();
-        let mut work = Work {
-            queue: VecDeque::new(),
-            queued: HashSet::new(),
-        };
-        for block in f.layout().block_order() {
-            work.push(block);
-        }
+        let mut work = BlockWorklist::new(f.layout().block_order());
         let mut versions = HashMap::<Version, Block>::new();
         let mut clones = 0;
         let mut folded = 0;
@@ -181,7 +165,7 @@ impl FunctionPass for ThreadingPass {
 fn incoming(f: &FuncBody, block: Block) -> Vec<(EdgeRef, Vec<Value>)> {
     let mut incoming = Vec::new();
     for &pred in f.cfg().preds(block) {
-        let inst = f.layout().last_inst(pred).expect("terminated predecessor");
+        let inst = f.terminator(pred);
         let mut index = 0;
         f.dfg().inst(inst).visit_successors(|edge| {
             if edge.block == block {

@@ -299,33 +299,35 @@ constructing new successors, editing their arguments, and matching across blocks
 are rejected. All directed rules share the `find_rewrite` entry point. Branch
 plans carry an original edge index or a new condition and edge order; applying
 them uses `FuncEditor::fold_to_edge` or `rewrite_branch` for the complete edit.
-`SimplifyCfgPass` applies the generated terminator rules before tracing outgoing
-edges, including constant branch and table selection. SCCP and threading use the fact-based
-`successors` query without editing IR during analysis.
-Callers choose which instructions to rewrite: Simplify skips terminators, while
-branch threading simplifies terminators. Expression e-graphs do not acquire CFG rewriting.
+`SimplifyCfgPass` visits blocks in reverse postorder. It folds each terminator
+and merges the entire linear jump chain into its head. After substituting block
+parameters, it folds the new terminator before forwarding edges through any
+remaining empty jumps. A changed empty jump puts its predecessors back on the
+worklist. Merges update CFG edges immediately and leave the absorbed blocks
+isolated. After a merge, redirection or loss of distinct successors, the next
+traversal removes dead blocks in bulk and revisits the surviving blocks.
+SCCP and threading use the fact-based
+`successors` query without editing IR during analysis. `SimplifyPass` skips terminators.
 
 `IfConversionPass` merges branches with a common complete successor into boolean
 `IOr`/`IAnd` expressions, optionally negating the second condition. It speculates
 only a single safe comparison in a block with one predecessor and no parameters.
 It also converts cheap diamonds to selects. These transformations run before
 `ExpressionPass`, whose spec rules simplify the resulting expressions, followed
-by `SimplifyCfgPass` for threading and structural cleanup. The CFG layer chooses
+by `SimplifyCfgPass` for structural cleanup. The CFG layer chooses
 whether to speculate; expression extraction only costs the resulting computation.
 The masked comparison rules in `bitwise.spec` therefore also apply to boolean
 expressions that did not originate from branches.
 
-`SimplifyCfgPass` specializes incoming edges using the already simplified IR. It
-binds block parameters to that edge's arguments, substitutes operands, and calls
-`fold` in instruction order. The incoming branch also supplies its known truth
-value and integer comparison predicate. Folded results can become arguments on
-the redirected edge. An unfolded instruction must be safe to erase, and its results must be
-unneeded on the selected edge. Block-local definitions must have no direct
-uses in other blocks. This keeps
-effects, traps and SSA availability intact without cloning instructions. Tracing
-stops at an unknown branch. Encountering a cycle discards the trace to avoid repeatedly peeling constant loops. Other incoming edges retain
-the original block. No SCCP fact table or fixed-point solver is needed for these
-local substitutions.
+After predicate propagation, `ThreadingPass` traces each successor occurrence
+before specializing dispatch blocks by cloning. Each trace binds block parameters
+to the incoming arguments and uses the branch predicate or table case as a
+local fact. `fold_with` evaluates instructions with substituted operands. An
+unfolded instruction must be safe to erase and its results cannot be required
+on the chosen edge. Direct uses of local definitions in other blocks prevent
+bypassing the definition. An unknown branch ends the trace, and a cycle
+discards it. Only successful redirections materialize new constants in MIR.
+Parallel edges keep their own arguments and path facts.
 
 ### Shared expression evaluation
 

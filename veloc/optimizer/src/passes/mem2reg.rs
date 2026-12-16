@@ -212,7 +212,7 @@ fn rename(
             dead.push(inst);
         }
         if f.cfg().succs(block).iter().any(|&b| !params[b].is_empty()) {
-            let term = f.layout().last_inst(block).unwrap();
+            let term = f.terminator(block);
             f.edit().edit_successors(term, |edge| {
                 for &(id, _) in &params[edge.block] {
                     edge.args.push(current[id].unwrap());
