@@ -39,10 +39,11 @@ They belong to `FuncBody::params()` and are available throughout the function.
 Their positions and types must match the function signature; removing an unused
 input requires a module transformation that also updates the callers.
 
-Block parameters use `ValueDef::BlockParam(Block)` and receive values exclusively
-from incoming CFG edges. Parameter simplification and DCE may remove them together
-with the corresponding edge arguments. The entry block has neither incoming
-edges nor block parameters.
+`ValueDef::BlockParam(Block, u32)` records the owning block and the zero-based
+index of the argument on each incoming CFG edge. Parameter simplification and
+DCE remove parameters together with their incoming arguments and renumber the
+remaining parameters. The entry block has neither incoming edges nor block
+parameters.
 
 Definitions name function inputs in the function header. Imports and call-site
 signatures contain only types. For example:

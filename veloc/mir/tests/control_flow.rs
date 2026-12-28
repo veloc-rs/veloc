@@ -1,7 +1,7 @@
 //! Public editing and validation of the control-flow substrate. Text-only
 //! structural and dominance diagnostics live in the file-test corpus.
 use veloc_collections::graph::DominatorTree;
-use veloc_mir::{Block, EdgeRef, ModuleParser, Value};
+use veloc_mir::{Block, EdgeRef, ModuleParser, Value, ValueDef};
 
 fn example() -> veloc_mir::Module {
     let module = ModuleParser::new()
@@ -29,6 +29,38 @@ fn add_param_supplies_each_incoming_edge() {
         [Value(2), Value(1)][edge.index as usize]
     });
     assert_eq!(func.dfg().block_params(block), [Value(3), param]);
+    assert!(
+        func.incoming_edges(block)
+            .map(|(_, edge)| edge.args)
+            .eq([&[Value(1), Value(2)][..], &[Value(2), Value(1)][..]])
+    );
+    module.validate().unwrap();
+}
+
+#[test]
+fn retaining_params_renumbers_definitions_and_parallel_edge_arguments() {
+    let mut module = ModuleParser::new()
+        .parse(
+            "local function choose(v0: bool, v1: i32, v2: i32) -> i32\n\
+             block0():\n\
+               br v0, block1(v1, v1), block1(v2, v2)\n\
+             block1(v3: i32, v4: i32):\n\
+               return v3\n",
+        )
+        .unwrap();
+    let func = module.body_mut(veloc_mir::FuncId(0)).unwrap();
+    let block = Block(1);
+    let last = func.edit().add_param(block, veloc_mir::Type::I32, |edge| {
+        [Value(2), Value(1)][edge.index as usize]
+    });
+    let def = |index| ValueDef::BlockParam(block, index);
+    assert_eq!(func.dfg().value_def(Value(4)), def(1));
+    assert_eq!(func.dfg().value_def(last), def(2));
+
+    func.edit().retain_block_params(block, &[true, false, true]);
+    assert_eq!(func.dfg().block_params(block), [Value(3), last]);
+    assert_eq!(func.dfg().value_def(Value(3)), def(0));
+    assert_eq!(func.dfg().value_def(last), def(1));
     assert!(
         func.incoming_edges(block)
             .map(|(_, edge)| edge.args)

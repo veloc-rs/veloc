@@ -48,7 +48,7 @@ impl Solver {
     fn update(&mut self, f: &FuncBody, value: Value, fact: Fact) {
         let old = self.facts[value];
         let mut next = old.join(fact);
-        if let ValueDef::BlockParam(block) = f.dfg().value_def(value) {
+        if let ValueDef::BlockParam(block, _) = f.dfg().value_def(value) {
             // Loop feedback passes through block parameters. Allow one extension
             // per executable incoming edge, plus one repeat; new predecessors
             // therefore get room to contribute without a fixed global cap.

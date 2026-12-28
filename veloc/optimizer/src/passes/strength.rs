@@ -31,15 +31,10 @@ impl FunctionPass for StrengthPass {
             };
             let (a, b) = (*a, *b);
             'candidate: for (induction, factor) in [(a, b), (b, a)] {
-                let ValueDef::BlockParam(header) = f.dfg().value_def(induction) else {
+                let ValueDef::BlockParam(header, index) = f.dfg().value_def(induction) else {
                     continue;
                 };
-                let position = f
-                    .dfg()
-                    .block_params(header)
-                    .iter()
-                    .position(|&p| p == induction)
-                    .unwrap();
+                let position = index as usize;
                 let result = f.dfg().first_result(inst).unwrap();
                 // Do not manufacture a second induction variable for the
                 // induction update itself or a cheap constant offset.
@@ -156,7 +151,7 @@ fn available(
 ) -> bool {
     match f.dfg().value_def(v) {
         ValueDef::StackSlot { .. } | ValueDef::FunctionParam(_) | ValueDef::Const(_) => true,
-        ValueDef::BlockParam(b) => dom.dominates(b, at),
+        ValueDef::BlockParam(b, _) => dom.dominates(b, at),
         ValueDef::Inst(i) => f
             .layout()
             .inst_block(i)

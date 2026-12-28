@@ -290,23 +290,21 @@ impl<'a> SsaBuilder<'a> {
                 val = self.edit().append_block_param(block, ty);
                 // Break recursion
                 self.def_map.entry(block).or_default().insert(var, val);
-                self.add_phi_operands(block, var, val);
+                self.add_phi_operands(var, val);
             }
         }
         self.def_map.entry(block).or_default().insert(var, val);
         val
     }
 
-    fn add_phi_operands(&mut self, block: Block, var: Variable, phi: Value) {
-        let index = self.func().dfg().blocks[block]
-            .params
-            .iter()
-            .position(|&v| v == phi)
-            .expect("Phi not found in block params");
+    fn add_phi_operands(&mut self, var: Variable, phi: Value) {
+        let crate::ValueDef::BlockParam(block, index) = self.func().dfg().value_def(phi) else {
+            unreachable!("phi must be a block parameter");
+        };
         let preds = self.func().cfg().preds(block).to_vec();
         for p in preds {
             let val = self.use_var_on_block(p, var);
-            self.add_block_param_to_jump(p, block, index, val);
+            self.add_block_param_to_jump(p, block, index as usize, val);
         }
     }
 
@@ -316,7 +314,7 @@ impl<'a> SsaBuilder<'a> {
         }
         if let Some(phis) = self.incomplete_phis.remove(&block) {
             for (var, phi) in phis {
-                self.add_phi_operands(block, var, phi);
+                self.add_phi_operands(var, phi);
             }
         }
         self.sealed.insert(block);

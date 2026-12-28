@@ -98,7 +98,7 @@ impl Liveness {
         while let Some(value) = live.pending.pop() {
             match func.dfg().value_def(value) {
                 ValueDef::Inst(inst) => live.mark_inst(func, inst),
-                ValueDef::BlockParam(_) => {
+                ValueDef::BlockParam(..) => {
                     for &arg in &incoming[value] {
                         live.mark_value(arg);
                     }

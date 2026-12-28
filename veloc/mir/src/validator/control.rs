@@ -71,7 +71,7 @@ impl Structure {
                         ValueDef::StackSlot { .. }
                         | ValueDef::FunctionParam(_)
                         | ValueDef::Const(_) => continue,
-                        ValueDef::BlockParam(owner) => (owner, None),
+                        ValueDef::BlockParam(owner, _) => (owner, None),
                         ValueDef::Inst(source) => {
                             (body.layout().inst_block(source).unwrap(), Some(source))
                         }
@@ -186,8 +186,8 @@ impl Checker<'_> {
         }
         for block in body.layout().block_order() {
             let data = &body.dfg().blocks[block];
-            for &param in &data.params {
-                self.define(param, ValueDef::BlockParam(block))?;
+            for (index, &param) in data.params.iter().enumerate() {
+                self.define(param, ValueDef::BlockParam(block, index as u32))?;
             }
             let Some(last) = body.layout().last_inst(block) else {
                 return Err(ValidationError::EmptyBlock(block).into());

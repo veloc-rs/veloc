@@ -29,8 +29,8 @@ pub enum ValueDef {
     StackSlot { size: u32, align: u32 },
     /// An input supplied by the caller, available throughout the function.
     FunctionParam(ParamIndex),
-    /// A value supplied by incoming control-flow edges.
-    BlockParam(Block),
+    /// Owning block and current zero-based argument index on its incoming edges.
+    BlockParam(Block, u32),
     /// An immutable literal, available independently of control flow.
     Const(ConstId),
 }

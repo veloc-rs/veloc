@@ -703,7 +703,7 @@ impl Planner<'_> {
         };
         match self.body.dfg().value_def(value) {
             ValueDef::StackSlot { .. } | ValueDef::FunctionParam(_) | ValueDef::Const(_) => true,
-            ValueDef::BlockParam(block) => {
+            ValueDef::BlockParam(block, _) => {
                 let use_block = self
                     .body
                     .layout()

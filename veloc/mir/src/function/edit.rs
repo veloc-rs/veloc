@@ -260,17 +260,18 @@ impl<'a> FuncEditor<'a> {
         while self.body.dfg.values.len() <= value.0 as usize {
             self.body.dfg.values.push(crate::types::ValueData {
                 ty: Type::INVALID,
-                def: crate::ValueDef::BlockParam(self.body.entry_block),
+                def: crate::ValueDef::BlockParam(self.body.entry_block, u32::MAX),
             });
         }
     }
 
     pub(crate) fn bind_param(&mut self, block: Block, value: Value, ty: Type) {
+        let params = &mut self.body.dfg.blocks[block].params;
         self.body.dfg.values[value] = crate::types::ValueData {
             ty,
-            def: crate::ValueDef::BlockParam(block),
+            def: crate::ValueDef::BlockParam(block, params.len() as u32),
         };
-        self.body.dfg.blocks[block].params.push(value);
+        params.push(value);
     }
 
     pub(crate) fn remap_functions(&mut self, map: &[crate::FuncId]) {
@@ -367,12 +368,21 @@ impl<'a> FuncEditor<'a> {
             let inst = self.body.terminator(pred);
             self.body.dfg.retain_edge_args(inst, block, keep);
         }
-        let mut index = 0;
-        self.body.dfg.blocks[block].params.retain(|_| {
-            let retain = keep[index];
-            index += 1;
-            retain
-        });
+        let dfg = &mut self.body.dfg;
+        let params = &mut dfg.blocks[block].params;
+        let mut next = 0;
+        for (index, &retain) in keep.iter().enumerate() {
+            if !retain {
+                continue;
+            }
+            if next != index {
+                let param = params[index];
+                params[next] = param;
+                dfg.values[param].def = crate::ValueDef::BlockParam(block, next as u32);
+            }
+            next += 1;
+        }
+        params.truncate(next);
     }
 
     /// Rebind a conditional branch while preserving or swapping its original edges.

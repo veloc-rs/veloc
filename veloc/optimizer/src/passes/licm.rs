@@ -96,7 +96,7 @@ impl FunctionPass for LicmPass {
                                 ValueDef::StackSlot { .. }
                                 | ValueDef::FunctionParam(_)
                                 | ValueDef::Const(_) => true,
-                                ValueDef::BlockParam(b) => {
+                                ValueDef::BlockParam(b, _) => {
                                     !members.contains(&b) && dom.dominates(b, preheader)
                                 }
                                 ValueDef::Inst(i) => {

@@ -98,11 +98,12 @@ impl DataFlowGraph {
     }
 
     pub fn append_block_param(&mut self, block: Block, ty: Type) -> Value {
+        let params = &mut self.blocks[block].params;
         let value = self.values.push(ValueData {
             ty,
-            def: ValueDef::BlockParam(block),
+            def: ValueDef::BlockParam(block, params.len() as u32),
         });
-        self.blocks[block].params.push(value);
+        params.push(value);
         value
     }
 

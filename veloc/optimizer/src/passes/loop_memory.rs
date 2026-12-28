@@ -46,7 +46,7 @@ impl FunctionPass for LoopMemoryPass {
             let ty = f.dfg().value_type(value);
             let owner = match f.dfg().value_def(ptr) {
                 ValueDef::Inst(i) => f.layout().inst_block(i),
-                ValueDef::BlockParam(b) => Some(b),
+                ValueDef::BlockParam(b, _) => Some(b),
                 ValueDef::StackSlot { .. } | ValueDef::FunctionParam(_) | ValueDef::Const(_) => {
                     None
                 }
