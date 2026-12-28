@@ -6,6 +6,7 @@ pub mod graph;
 pub mod liveness;
 pub mod manager;
 pub mod stack;
+pub mod value;
 
 pub use liveness::*;
 pub use manager::*;

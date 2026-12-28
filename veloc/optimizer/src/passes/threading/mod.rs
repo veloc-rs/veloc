@@ -8,6 +8,7 @@ use crate::{FunctionPass, OptConfig, PassOutcome, Profile, rewrite};
 use hashbrown::{HashMap, HashSet};
 use smallvec::SmallVec;
 use veloc_analyzer::AnalysisManager;
+use veloc_analyzer::value::{Fact, unique_successor};
 use veloc_mir::{Block, EdgeEdit, FuncBody, Inst, InstView, Value, ValueDef};
 
 pub struct ThreadingPass;
@@ -218,19 +219,15 @@ fn duplicate(
             }
             continue;
         }
-        let chosen = rewrite::successors(f.dfg().inst(inst), |value| {
-            f.dfg()
-                .as_scalar_const(values.get(&value).copied().unwrap_or(value))
-                .map_or(rewrite::Fact::Varying, rewrite::Fact::Constant)
-        });
-        if let rewrite::Successors::One(chosen) = chosen {
-            let mut dest = f
-                .dfg()
-                .inst(inst)
-                .successors()
-                .nth(chosen)
-                .expect("selected successor")
-                .into_owned();
+        let view = f.dfg().inst(inst);
+        if matches!(view, InstView::Br { .. } | InstView::BrTable { .. })
+            && let Some(index) = unique_successor(view, |v| {
+                f.dfg()
+                    .as_scalar_const(values.get(&v).copied().unwrap_or(v))
+                    .map_or(Fact::Varying, Fact::Constant)
+            })
+        {
+            let mut dest = view.successors().nth(index).unwrap().into_owned();
             for arg in &mut dest.args {
                 *arg = values.get(arg).copied().unwrap_or(*arg);
             }

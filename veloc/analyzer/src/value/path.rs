@@ -1,6 +1,7 @@
 //! Scoped path constraints. Empty intersections reject a path; they are never
 //! published as SCCP's Unknown. Undo records keep sibling paths independent.
-use crate::{range::IntRange, rewrite::Fact};
+use super::{Fact, range::IntRange};
+use alloc::vec::Vec;
 use hashbrown::HashMap;
 use veloc_mir::{EdgeRef, InstView, IntCC, ScalarConst, Value, dfg::DataFlowGraph};
 
@@ -11,7 +12,7 @@ enum Undo {
 }
 
 #[derive(Default)]
-pub(crate) struct PathFacts {
+pub struct PathFacts {
     values: HashMap<Value, Value>,
     facts: HashMap<Value, Fact>,
     comparisons: Vec<(IntCC, [Value; 2])>,
@@ -19,18 +20,18 @@ pub(crate) struct PathFacts {
 }
 
 impl PathFacts {
-    pub(crate) fn checkpoint(&self) -> usize {
+    pub fn checkpoint(&self) -> usize {
         self.undo.len()
     }
 
-    pub(crate) fn resolve(&self, mut value: Value) -> Value {
+    pub fn resolve(&self, mut value: Value) -> Value {
         while let Some(&next) = self.values.get(&value) {
             value = next;
         }
         value
     }
 
-    pub(crate) fn bind(&mut self, value: Value, replacement: Value) {
+    pub fn bind(&mut self, value: Value, replacement: Value) {
         let replacement = self.resolve(replacement);
         if value != replacement {
             let old = self.values.insert(value, replacement);
@@ -38,7 +39,7 @@ impl PathFacts {
         }
     }
 
-    pub(crate) fn fact(&self, dfg: &DataFlowGraph, value: Value) -> Fact {
+    pub fn fact(&self, dfg: &DataFlowGraph, value: Value) -> Fact {
         let value = self.resolve(value);
         if let Some(c) = dfg.as_scalar_const(value) {
             return Fact::Constant(c);
@@ -53,11 +54,11 @@ impl PathFacts {
         }
     }
 
-    pub(crate) fn bind_constant(&mut self, value: Value, literal: ScalarConst) {
+    pub fn bind_constant(&mut self, value: Value, literal: ScalarConst) {
         self.record(self.resolve(value), Fact::Constant(literal));
     }
 
-    pub(crate) fn refine(&mut self, dfg: &DataFlowGraph, value: Value, allowed: IntRange) -> bool {
+    pub fn refine(&mut self, dfg: &DataFlowGraph, value: Value, allowed: IntRange) -> bool {
         let value = self.resolve(value);
         let range = self
             .fact(dfg, value)
@@ -71,12 +72,7 @@ impl PathFacts {
         true
     }
 
-    pub(crate) fn comparison(
-        &self,
-        dfg: &DataFlowGraph,
-        kind: IntCC,
-        args: [Value; 2],
-    ) -> Option<bool> {
+    pub fn comparison(&self, dfg: &DataFlowGraph, kind: IntCC, args: [Value; 2]) -> Option<bool> {
         let args = args.map(|v| self.resolve(v));
         // Resolve saved operands at query time: later equalities may add aliases.
         for &(known, operands) in self.comparisons.iter().rev() {
@@ -97,12 +93,12 @@ impl PathFacts {
     }
 
     /// Facts are scoped to an edge occurrence, including parallel table cases.
-    pub(crate) fn assume_edge(&mut self, dfg: &DataFlowGraph, edge: EdgeRef) -> bool {
+    pub fn assume_edge(&mut self, dfg: &DataFlowGraph, edge: EdgeRef) -> bool {
         match dfg.inst(edge.inst) {
             InstView::Br { condition, .. } => self.assume(dfg, condition, edge.index == 0),
-            // The last successor is the default, not a single case value.
-            InstView::BrTable { index, table } if (edge.index as usize) < table.len() - 1 => {
-                self.refine(dfg, index, IntRange::constant(edge.index.into()).unwrap())
+            InstView::BrTable { index, .. } => {
+                let constraint = super::edges::constraint(dfg, edge, index).unwrap();
+                self.refine(dfg, index, constraint)
             }
             _ => true,
         }
@@ -163,7 +159,7 @@ impl PathFacts {
         true
     }
 
-    pub(crate) fn restore(&mut self, checkpoint: usize) {
+    pub fn restore(&mut self, checkpoint: usize) {
         while self.undo.len() > checkpoint {
             match self.undo.pop().unwrap() {
                 Undo::Value(value, old) => restore_entry(&mut self.values, value, old),

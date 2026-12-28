@@ -1,211 +1,151 @@
-//! Sparse conditional constant propagation. Values and executable edges reach
-//! a joint fixed point before any IR is edited; unreachable predecessors never
-//! contribute to a block parameter. Work follows SSA uses, not whole-CFG rounds.
-use crate::rewrite::{Fact, Fold, Successors};
-use crate::{FunctionPass, OptConfig, PassOutcome, Profile, rewrite};
-use cranelift_entity::SecondaryMap;
-use std::collections::{HashSet, VecDeque};
-use veloc_analyzer::AnalysisManager;
-use veloc_mir::function::EdgeRef;
-use veloc_mir::{Block, FuncBody, Inst, Opcode, Value, ValueDef};
+//! Apply sparse propagation results only after the value and edge fixed point.
+use crate::rewrite::MirFolding;
+use crate::{FunctionPass, OptConfig, PassOutcome, Profile};
+use veloc_analyzer::{AnalysisManager, value::ValueQuery};
+use veloc_mir::{Block, EdgeEdit, EdgeRef, FuncBody, Inst, InstView, ScalarConst, Value};
 
 pub struct SccpPass;
-
-#[derive(Default)]
-struct Solver {
-    facts: SecondaryMap<Value, Fact>,
-    parameter_extensions: SecondaryMap<Value, usize>,
-    edges: HashSet<EdgeRef>,
-    incoming: SecondaryMap<Block, usize>,
-    executable: SecondaryMap<Block, bool>,
-    queued: SecondaryMap<Inst, bool>,
-    work: VecDeque<Inst>,
-    evaluations: u64,
-    updates: u64,
-}
-
-impl Solver {
-    fn fact(&self, f: &FuncBody, value: Value) -> Fact {
-        match f.dfg().value_def(value) {
-            ValueDef::Const(_) => f
-                .dfg()
-                .as_scalar_const(value)
-                .map_or(Fact::Varying, Fact::Constant),
-            ValueDef::StackSlot { .. } | ValueDef::FunctionParam(_) => Fact::Varying,
-            _ => self.facts[value],
-        }
-    }
-    fn enqueue(&mut self, f: &FuncBody, inst: Inst) {
-        if !self.queued[inst]
-            && f.layout()
-                .inst_block(inst)
-                .is_some_and(|b| self.executable[b])
-        {
-            self.queued[inst] = true;
-            self.work.push_back(inst);
-        }
-    }
-    fn update(&mut self, f: &FuncBody, value: Value, fact: Fact) {
-        let old = self.facts[value];
-        let mut next = old.join(fact);
-        if let ValueDef::BlockParam(block, _) = f.dfg().value_def(value) {
-            // Loop feedback passes through block parameters. Allow one extension
-            // per executable incoming edge, plus one repeat; new predecessors
-            // therefore get room to contribute without a fixed global cap.
-            let incoming = self.incoming[block];
-            let extensions = &mut self.parameter_extensions[value];
-            if next != old && matches!(next, Fact::Range(_)) {
-                if *extensions >= incoming + 1 {
-                    next = Fact::Varying;
-                } else {
-                    *extensions += 1;
-                }
-            }
-        }
-        if next != self.facts[value] {
-            self.facts[value] = next;
-            self.updates += 1;
-            for site in f.dfg().uses(value) {
-                self.enqueue(f, site.inst());
-            }
-        }
-    }
-    fn activate(&mut self, f: &FuncBody, block: Block) {
-        if !self.executable[block] {
-            self.executable[block] = true;
-            for inst in f.layout().block_insts(block) {
-                self.enqueue(f, inst);
-            }
-        }
-    }
-    fn successors(&self, f: &FuncBody, inst: Inst) -> Successors {
-        rewrite::successors(f.dfg().inst(inst), |value| self.fact(f, value))
-    }
-
-    fn transfer(&mut self, f: &FuncBody, inst: Inst) {
-        let dfg = f.dfg();
-        let view = dfg.inst(inst);
-        if view.is_terminator() {
-            let choice = self.successors(f, inst);
-            for (reference, edge) in dfg.edges(inst) {
-                if matches!(choice, Successors::All)
-                    || matches!(choice, Successors::One(i) if i == reference.index as usize)
-                {
-                    if self.edges.insert(reference) {
-                        self.incoming[edge.block] += 1;
-                    }
-                    self.activate(f, edge.block);
-                    for (&param, &arg) in dfg.block_params(edge.block).iter().zip(edge.args) {
-                        self.update(f, param, self.fact(f, arg));
-                    }
-                }
-            }
-            return;
-        }
-        let results = dfg.inst_results(inst);
-        self.evaluations += 1;
-        let args = dfg.operands(inst);
-        if let Some(folds) = rewrite::fold_inst(dfg, inst, |v| self.fact(f, v).constant()) {
-            for (&value, fold) in results.iter().zip(folds) {
-                let fact = match fold {
-                    Fold::Operand(i) => self.fact(f, args[i]),
-                    Fold::Constant(c) => Fact::Constant(c),
-                };
-                self.update(f, value, fact);
-            }
-            return;
-        }
-        let fact = if !rewrite::can_fold(view.opcode()) {
-            // Unsupported/effectful operations cannot wait on unknown inputs.
-            Fact::Varying
-        } else if view.opcode() == Opcode::Select {
-            // Join the arms before the general Unknown check: one pending arm
-            // must not prevent a varying condition from propagating the other.
-            self.fact(f, args[0])
-                .select(self.fact(f, args[1]), self.fact(f, args[2]))
-        } else if args.iter().any(|&v| self.fact(f, v) == Fact::Unknown) {
-            Fact::Unknown
-        } else {
-            crate::range::evaluate(dfg, inst, |v| self.fact(f, v)).unwrap_or(Fact::Varying)
-        };
-        for &value in results {
-            self.update(f, value, fact);
-        }
-    }
-    fn solve(f: &FuncBody) -> Self {
-        let mut solver = Self::default();
-        solver.activate(f, f.entry_block());
-        while let Some(inst) = solver.work.pop_front() {
-            solver.queued[inst] = false;
-            solver.transfer(f, inst);
-        }
-        solver
-    }
-}
 
 impl FunctionPass for SccpPass {
     fn reuse_key(&self) -> Option<core::any::TypeId> {
         Some(core::any::TypeId::of::<Self>())
     }
+
     fn name(&self) -> &'static str {
         "SccpPass"
     }
+
     fn run(&self, am: &mut AnalysisManager<'_>, _: &OptConfig, metrics: &Profile) -> PassOutcome {
-        let solver = Solver::solve(am.function());
-        let f = am.function();
-        let mut replacements = Vec::new();
-        let mut branches = Vec::new();
-        let mut folded = Vec::new();
-        for block in f.layout().block_order().filter(|&b| solver.executable[b]) {
-            for &param in f.dfg().block_params(block) {
-                if let Fact::Constant(c) = solver.facts[param]
-                    && f.dfg().uses(param).next().is_some()
+        let plan = Plan::collect(am.values::<MirFolding>());
+        metrics.count("sccp.constants", plan.constants.len() as u64);
+        metrics.count("sccp.branches", plan.branches.len() as u64);
+        if plan.constants.is_empty()
+            && plan.folded.is_empty()
+            && plan.branches.is_empty()
+            && plan.tables.is_empty()
+        {
+            return PassOutcome::Unchanged;
+        }
+        plan.apply(am.function_mut());
+        PassOutcome::Changed
+    }
+}
+
+#[derive(Default)]
+struct Plan {
+    constants: Vec<(Value, ScalarConst)>,
+    folded: Vec<Inst>,
+    branches: Vec<EdgeRef>,
+    tables: Vec<(Inst, Vec<EdgeEdit>)>,
+}
+
+impl Plan {
+    fn collect(mut query: ValueQuery<'_, MirFolding>) -> Self {
+        let mut plan = Self::default();
+        let f = query.function();
+        let dfg = f.dfg();
+        for block in f.layout().block_order() {
+            if !query.is_executable(block) {
+                continue;
+            }
+            plan.branch(&query, block);
+            for &param in dfg.block_params(block) {
+                if !dfg.use_empty(param)
+                    && let Some(c) = query.fact(param).constant()
                 {
-                    replacements.push((param, c));
+                    plan.constants.push((param, c));
                 }
             }
             for inst in f.layout().block_insts(block) {
-                if let Successors::One(chosen) = solver.successors(f, inst) {
-                    branches.push(EdgeRef {
-                        inst,
-                        index: chosen.try_into().expect("too many successors"),
-                    });
-                }
-                let results = f.dfg().inst_results(inst);
+                let results = dfg.inst_results(inst);
+                let mut folded = !results.is_empty();
                 for &value in results {
-                    if let Fact::Constant(c) = solver.facts[value] {
-                        replacements.push((value, c));
+                    let constant = query.fact(value).constant().or_else(|| {
+                        if results.len() == 1 {
+                            query.constant_at(inst)
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some(c) = constant {
+                        if !dfg.use_empty(value) {
+                            plan.constants.push((value, c));
+                        }
+                    } else {
+                        folded = false;
                     }
                 }
-                if !results.is_empty()
-                    && results
-                        .iter()
-                        .all(|&v| matches!(solver.facts[v], Fact::Constant(_)))
-                {
-                    // Concrete and range evaluation only establish constants
-                    // when the operation is free of effects and traps.
-                    folded.push(inst);
+                if folded {
+                    plan.folded.push(inst);
                 }
             }
         }
-        metrics.count("sccp.evaluations", solver.evaluations);
-        metrics.count("sccp.updates", solver.updates);
-        metrics.count("sccp.constants", replacements.len() as u64);
-        metrics.count("sccp.branches", branches.len() as u64);
-        if replacements.is_empty() && branches.is_empty() {
-            return PassOutcome::Unchanged;
+        plan
+    }
+
+    fn branch(&mut self, query: &ValueQuery<'_, MirFolding>, block: Block) {
+        let f = query.function();
+        let inst = f.terminator(block);
+        let view = f.dfg().inst(inst);
+        if !matches!(view, InstView::Br { .. } | InstView::BrTable { .. }) {
+            return;
         }
-        let f = am.function_mut();
-        // Fold branches first so subsequent replacement visits only retained uses.
-        for edge in branches {
+        let mut live = f
+            .dfg()
+            .edges(inst)
+            .filter(|(edge, _)| query.is_edge_executable(*edge));
+        let Some((first, dest)) = live.next() else {
+            return;
+        };
+        // Parallel edges can differ in arguments whose parameters will be
+        // replaced by constants. All other arguments must agree positionally.
+        let params = f.dfg().block_params(dest.block);
+        if live.all(|(_, other)| {
+            other.block == dest.block
+                && dest
+                    .args
+                    .iter()
+                    .zip(other.args)
+                    .zip(params)
+                    .all(|((&a, &b), &param)| a == b || query.fact(param).constant().is_some())
+        }) {
+            self.branches.push(first);
+        } else if matches!(view, InstView::BrTable { .. }) {
+            // Preserve case numbers, including holes. Redirect infeasible slots
+            // to an existing live edge without expanding a large operand list.
+            let edits: Vec<_> = f
+                .dfg()
+                .edges(inst)
+                .filter(|(edge, old)| {
+                    !query.is_edge_executable(*edge)
+                        && *old != dest
+                        && dest.args.len() <= old.args.len()
+                })
+                .map(|(edge, _)| EdgeEdit {
+                    index: edge.index,
+                    dest: dest.into_owned(),
+                })
+                .collect();
+            if !edits.is_empty() {
+                self.tables.push((inst, edits));
+            }
+        }
+    }
+
+    fn apply(self, f: &mut FuncBody) {
+        // Drop dead uses before replacing values. Edge positions refer to
+        // the original terminator, so apply all table edits in one batch.
+        for edge in self.branches {
             f.edit().fold_to_edge(edge);
         }
-        for (value, constant) in replacements {
+        for (inst, edits) in self.tables {
+            f.edit().apply_edge_edits(inst, &edits);
+        }
+        for (value, constant) in self.constants {
             let literal = f.edit().constant(constant.into());
             f.edit().replace_all_uses(value, literal);
         }
-        f.edit().erase_insts(&folded);
+        f.edit().erase_insts(&self.folded);
         f.edit().remove_unreachable();
-        PassOutcome::Changed
     }
 }

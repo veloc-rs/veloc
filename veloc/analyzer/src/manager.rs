@@ -1,5 +1,7 @@
 use crate::Dominators;
 use crate::liveness::{Liveness, analyze_liveness};
+use crate::value::{Folding, ValueFacts, ValueQuery};
+use core::any::TypeId;
 use veloc_mir::{FuncBody, FuncDecls};
 
 /// Analyses belong to one borrowed function. Exclusive mutation conservatively
@@ -11,6 +13,7 @@ pub struct AnalysisManager<'f> {
     profile: veloc_profile::Profile,
     liveness: Option<Liveness>,
     dominators: Option<Dominators>,
+    values: Option<(TypeId, ValueFacts)>,
 }
 
 impl<'f> AnalysisManager<'f> {
@@ -22,6 +25,7 @@ impl<'f> AnalysisManager<'f> {
             profile: veloc_profile::Profile::default(),
             liveness: None,
             dominators: None,
+            values: None,
         }
     }
 
@@ -81,7 +85,23 @@ impl<'f> AnalysisManager<'f> {
         self.dominators.take().unwrap()
     }
 
+    /// The result and its source MIR share a borrow, released before edits.
+    pub fn values<F: Folding>(&mut self) -> ValueQuery<'_, F> {
+        let key = TypeId::of::<F>();
+        if self.values.as_ref().is_none_or(|(id, _)| *id != key) {
+            let facts = ValueFacts::compute::<F>(self.func);
+            #[cfg(feature = "profile")]
+            {
+                self.profile.count("sccp.evaluations", facts.evaluations);
+                self.profile.count("sccp.updates", facts.updates);
+            }
+            self.values = Some((key, facts));
+        }
+        ValueQuery::new(self.func, &self.values.as_ref().unwrap().1)
+    }
+
     pub fn invalidate(&mut self) {
+        self.values = None;
         self.liveness = None;
         self.dominators = None;
     }

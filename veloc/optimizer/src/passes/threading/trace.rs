@@ -1,8 +1,8 @@
 //! Thread an edge without cloning instructions. Facts never cross sibling edges.
-use crate::path_facts::PathFacts;
-use crate::rewrite::{self, Fold, Successors};
+use crate::rewrite::{self, Fold};
 use cranelift_entity::SecondaryMap;
 use smallvec::SmallVec;
+use veloc_analyzer::value::{PathFacts, unique_successor};
 use veloc_mir::{Block, EdgeEdit, FuncBody, FuncDecls, Inst, InstView, Successor};
 
 pub(super) fn run(f: &mut FuncBody, decls: &FuncDecls) -> u64 {
@@ -95,15 +95,8 @@ fn step<'a>(
         }
     }
 
-    let dest = match term {
-        InstView::Jump { dest } => dest,
-        _ => {
-            let Successors::One(i) = rewrite::successors(term, |v| facts.fact(dfg, v)) else {
-                return None;
-            };
-            term.successors().nth(i)?
-        }
-    };
+    let index = unique_successor(term, |v| facts.fact(dfg, v))?;
+    let dest = term.successors().nth(index)?;
     // A skipped definition may only reach the chosen edge via a replacement.
     for &arg in dest.args {
         let value = facts.resolve(arg);

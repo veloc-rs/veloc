@@ -2,22 +2,33 @@
 //! a unique-predecessor successor and undone on leaving its dominator subtree.
 //! This exposes path-specific constants without cloning code or changing CFG.
 use crate::{FunctionPass, OptConfig, PassOutcome, Profile};
-use crate::{path_facts::PathFacts, rewrite::Fact};
+use cranelift_entity::{EntitySet, SecondaryMap};
 use veloc_analyzer::AnalysisManager;
+use veloc_analyzer::value::{Fact, PathFacts, range};
 use veloc_mir::{Block, EdgeRef, FuncBody, InstView, ScalarConst};
 
 pub struct PredicatePass;
 
-fn incoming_edge(f: &FuncBody, block: Block) -> Option<EdgeRef> {
-    let [pred] = f.cfg().preds(block) else {
-        return None;
-    };
-    if !matches!(f.dfg().inst(f.terminator(*pred)), InstView::Br { .. }) {
-        return None;
+/// A unique predecessor can still send multiple case edges. Scan each table
+/// once, even when it has a different destination for every case.
+fn conditional_inputs(f: &FuncBody) -> SecondaryMap<Block, Option<EdgeRef>> {
+    let mut seen = EntitySet::new();
+    let mut inputs = SecondaryMap::new();
+    for pred in f.layout().block_order() {
+        let inst = f.terminator(pred);
+        if !matches!(
+            f.dfg().inst(inst),
+            InstView::Br { .. } | InstView::BrTable { .. }
+        ) {
+            continue;
+        }
+        for (edge, dest) in f.dfg().edges(inst) {
+            if f.cfg().preds(dest.block) == [pred] {
+                inputs[dest.block] = seen.insert(dest.block).then_some(edge);
+            }
+        }
     }
-    let mut incoming = f.incoming_edges(block);
-    let (edge, _) = incoming.next()?;
-    incoming.next().is_none().then_some(edge)
+    inputs
 }
 
 impl FunctionPass for PredicatePass {
@@ -28,6 +39,7 @@ impl FunctionPass for PredicatePass {
         let dom = am.take_dominators();
         let f = am.function_mut();
         let mut facts = PathFacts::default();
+        let inputs = conditional_inputs(f);
         // Explicit enter/leave events avoid recursion on deeply nested CFGs.
         let mut work = vec![(f.entry_block(), None)];
         let mut changed = 0;
@@ -37,7 +49,7 @@ impl FunctionPass for PredicatePass {
                 continue;
             }
             let checkpoint = facts.checkpoint();
-            if let Some(edge) = incoming_edge(f, block)
+            if let Some(edge) = inputs[block]
                 && !facts.assume_edge(f.dfg(), edge)
             {
                 facts.restore(checkpoint);
@@ -62,13 +74,13 @@ impl FunctionPass for PredicatePass {
                         .map(|truth| Fact::Constant(ScalarConst::from(truth))),
                     _ => None,
                 }
-                .or_else(|| crate::range::evaluate(f.dfg(), inst, |v| facts.fact(f.dfg(), v)));
+                .or_else(|| range::evaluate(f.dfg(), inst, |v| facts.fact(f.dfg(), v)));
                 match fact {
                     Some(Fact::Constant(c)) => {
                         let result = f.dfg().first_result(inst).unwrap();
                         facts.bind_constant(result, c);
                     }
-                    Some(Fact::Range(range)) => {
+                    Some(Fact::Integer { range, .. }) => {
                         let result = f.dfg().first_result(inst).unwrap();
                         facts.refine(f.dfg(), result, range);
                     }

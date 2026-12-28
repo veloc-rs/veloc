@@ -1,0 +1,92 @@
+// ----- range-excludes-default
+// run: o1
+// not: br-table
+// check: return i32(7)
+local function choose(flag: bool) -> i32
+block0():
+  index: i32 = select flag, i32(0), i32(1)
+  br-table index, [block1(i32(7)), block1(i32(7))], block1(i32(9))
+block1(result: i32):
+  return result
+
+// ----- known-bits-exclude-interior-cases
+// run: o1
+// not: br-table
+// check: return i32(12)
+local function masked(x: i32) -> i32
+block0():
+  index: i32 = iand x, i32(2)
+  br-table index, [block1(i32(12)), block1(i32(99)), block1(i32(12))], block1(i32(42))
+block1(result: i32):
+  return result
+
+// ----- branch-facts-apply-to-parallel-arguments
+// run: o1
+// check: return i32(7)
+local function equal(x: i32) -> i32
+block0():
+  test: bool = icmp eq x, i32(7)
+  br test, block1(x), block1(i32(7))
+block1(result: i32):
+  return result
+
+// ----- table-case-constrains-its-index
+// run: o1
+// check: return i32(0)
+local function dispatch(x: i32) -> i32
+block0():
+  br-table x, [block1(x), block1(i32(0))], block1(i32(0))
+block1(result: i32):
+  return result
+
+// ----- evaluate-correlated-arguments-together
+// run: o1
+// check: return i32(3)
+local function correlated(flag: bool) -> i32
+block0():
+  br flag, block1(i32(1), i32(2)), block1(i32(2), i32(1))
+block1(a: i32, b: i32):
+  sum: i32 = iadd a, b
+  return sum
+
+// ----- wraparound-includes-default-and-zero
+// run: execute
+// check: returned: [0x15, 0xb]
+local function main() -> (i32, i32)
+block0():
+  a: i32 = call choose(bool(true)) : (bool) -> i32
+  b: i32 = call choose(bool(false)) : (bool) -> i32
+  return a, b
+
+local function choose(flag: bool) -> i32
+block0():
+  index: i32 = select flag, i32(-1), i32(0)
+  br-table index, [block1(i32(11)), block1(i32(17))], block1(i32(21))
+block1(result: i32):
+  return result
+
+// ----- loop-activates-additional-table-edges
+// run: execute
+// check: returned: [0x3]
+local function main() -> i32
+block0():
+  jump block1(i32(0))
+block1(i: i32):
+  next: i32 = iadd i, i32(1)
+  br-table i, [block1(next), block1(next), block1(next)], block2(i)
+block2(result: i32):
+  return result
+
+// ----- edge-narrowing-retains-known-bits
+// run: o1
+// not: br-table
+// check: return i32(8)
+local function narrowed(x: i32) -> i32
+block0():
+  masked: i32 = iand x, i32(6)
+  small: bool = icmp ltu masked, i32(4)
+  br small, block1(masked), block2(i32(8))
+block1(index: i32):
+  br-table index, [block2(i32(8)), block2(i32(7)), block2(i32(8)), block2(i32(9))], block2(i32(10))
+block2(result: i32):
+  return result

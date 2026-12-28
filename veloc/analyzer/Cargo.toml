@@ -7,6 +7,8 @@ edition = "2024"
 profile = ["dep:veloc-profile"]
 
 [dependencies]
+hashbrown.workspace = true
+smallvec.workspace = true
 veloc-profile = { workspace = true, optional = true }
 veloc-collections = { workspace = true }
 veloc-mir = { workspace = true }

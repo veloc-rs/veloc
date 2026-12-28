@@ -1,0 +1,145 @@
+use veloc_analyzer::{
+    AnalysisManager,
+    value::{Fact, ValueQuery, unique_successor},
+};
+use veloc_mir::{Block, FuncId, Inst, ModuleParser, Value};
+use veloc_optimizer::rewrite::MirFolding;
+
+fn active_edges(query: &ValueQuery<'_, MirFolding>, term: Inst) -> Vec<u32> {
+    query
+        .function()
+        .dfg()
+        .edges(term)
+        .filter(|(edge, _)| query.is_edge_executable(*edge))
+        .map(|(edge, _)| edge.index)
+        .collect()
+}
+
+#[test]
+fn sparse_table_edges_across_words_and_cache_invalidation() {
+    let table = vec!["block1()"; 130].join(", ");
+    let mut module = ModuleParser::new()
+        .parse(&format!(
+            "local function dispatch(v0: i32) -> i32
+             block0():
+               v1: i32 = iand v0, i32(129)
+               br-table v1, [{table}], block2()
+             block1():
+               return i32(1)
+             block2():
+               return i32(2)"
+        ))
+        .unwrap();
+    module.validate().unwrap();
+    let body = module.body_mut(FuncId(0)).unwrap();
+    let decls = Default::default();
+    let mut am = AnalysisManager::new(body, &decls);
+    let term = am.function().terminator(Block(0));
+    let query = am.values::<MirFolding>();
+    assert_eq!(active_edges(&query, term), [0, 1, 128, 129]);
+    assert!(!query.is_executable(Block(2)));
+    drop(query);
+
+    am.function_mut().edit().set_operand(term, 0, Value(0));
+    let query = am.values::<MirFolding>();
+    assert!(query.is_executable(Block(2)));
+    assert!(
+        query
+            .function()
+            .dfg()
+            .edges(term)
+            .all(|(edge, _)| query.is_edge_executable(edge))
+    );
+}
+
+#[test]
+fn edge_constraints_do_not_leak_between_siblings() {
+    let mut module = ModuleParser::new()
+        .parse(
+            "local function guard(v0: i32) -> i32
+             block0():
+               v1: bool = icmp ltu v0, i32(100)
+               br v1, block1(), block2()
+             block1():
+               return v0
+             block2():
+               return v0",
+        )
+        .unwrap();
+    module.validate().unwrap();
+    let body = module.body_mut(FuncId(0)).unwrap();
+    let decls = Default::default();
+    let mut am = AnalysisManager::new(body, &decls);
+    let mut query = am.values::<MirFolding>();
+    let f = query.function();
+    for (block, lo, hi) in [(1, 0, 99), (2, 100, u32::MAX as u64), (1, 0, 99)] {
+        let fact = query.fact_at(Value(0), f.terminator(Block(block)));
+        let range = fact.range(veloc_mir::Type::I32).unwrap();
+        assert_eq!((range.unsigned_min(), range.unsigned_max()), (lo, hi));
+    }
+    assert!(
+        query
+            .fact(Value(0))
+            .range(veloc_mir::Type::I32)
+            .unwrap()
+            .is_full()
+    );
+}
+
+#[test]
+fn narrowing_preserves_known_bits_on_block_arguments() {
+    let mut module = ModuleParser::new()
+        .parse(
+            "local function guard(v0: i32) -> i32
+             block0():
+               v1: i32 = iand v0, i32(6)
+               v2: bool = icmp ltu v1, i32(4)
+               br v2, block1(v1), block2()
+             block1(v3: i32):
+               br-table v3, [block2(), block2(), block2(), block2()], block2()
+             block2():
+               return i32(0)",
+        )
+        .unwrap();
+    module.validate().unwrap();
+    let body = module.body_mut(FuncId(0)).unwrap();
+    let decls = Default::default();
+    let mut am = AnalysisManager::new(body, &decls);
+    let term = am.function().terminator(Block(1));
+    let query = am.values::<MirFolding>();
+    assert_eq!(active_edges(&query, term), [0, 2]);
+    let view = query.function().dfg().inst(term);
+    // Both live cases target block2, but they are distinct occurrences.
+    assert_eq!(unique_successor(view, |v| query.fact(v)), None);
+}
+
+#[test]
+fn unique_successor_matches_executable_table_positions() {
+    let mut module = ModuleParser::new()
+        .parse(
+            "local function dispatch(v0: bool) -> i32
+             block0():
+               v1: i32 = select v0, i32(2), i32(7)
+               br-table v1, [block1(), block1()], block2()
+             block1():
+               return i32(1)
+             block2():
+               return i32(2)",
+        )
+        .unwrap();
+    module.validate().unwrap();
+    let body = module.body_mut(FuncId(0)).unwrap();
+    let decls = Default::default();
+    let mut am = AnalysisManager::new(body, &decls);
+    let term = am.function().terminator(Block(0));
+    let query = am.values::<MirFolding>();
+    let view = query.function().dfg().inst(term);
+    assert_eq!(active_edges(&query, term), [2]);
+    assert_eq!(unique_successor(view, |v| query.fact(v)), Some(2));
+    assert_eq!(unique_successor(view, |_| Fact::Unknown), None);
+    assert_eq!(unique_successor(view, |_| Fact::Varying), None);
+    assert_eq!(
+        unique_successor(view, |_| Fact::Constant(1u32.into())),
+        Some(1)
+    );
+}

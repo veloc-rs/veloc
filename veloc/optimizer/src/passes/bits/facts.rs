@@ -1,14 +1,10 @@
 //! Monotone known-bit propagation through values, block arguments and calls.
-use super::{constant, shift, width_mask};
+use super::{constant, width_mask};
 use cranelift_entity::SecondaryMap;
 use std::collections::VecDeque;
-use veloc_mir::{FuncBody, Inst, Opcode, Value};
+use veloc_mir::{FuncBody, Inst, Value};
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct KnownBits {
-    pub(super) zero: u64,
-    pub(super) one: u64,
-}
+pub(super) use veloc_analyzer::value::KnownBits;
 
 pub(super) fn fact(
     f: &FuncBody,
@@ -78,77 +74,9 @@ pub(super) fn known_bits_with_returns(
         let Some(result) = f.dfg().first_result(inst) else {
             continue;
         };
-        let mask = width_mask(f, result);
-        if mask == 0 {
-            continue;
+        if let Some(known) = KnownBits::evaluate(f, inst, result, |v| fact(f, &facts, v)) {
+            update_fact(f, result, known, &mut facts, &mut pending, &mut queued);
         }
-        let args = f.dfg().operands(inst);
-        let get = |index| fact(f, &facts, args[index]);
-        let opcode = f.dfg().opcode(inst);
-        let mut known = match opcode {
-            Opcode::IAnd => KnownBits {
-                zero: get(0).zero | get(1).zero,
-                one: get(0).one & get(1).one,
-            },
-            Opcode::IOr => KnownBits {
-                zero: get(0).zero & get(1).zero,
-                one: get(0).one | get(1).one,
-            },
-            Opcode::IXor => KnownBits {
-                zero: (get(0).zero & get(1).zero) | (get(0).one & get(1).one),
-                one: (get(0).zero & get(1).one) | (get(0).one & get(1).zero),
-            },
-            Opcode::Select => KnownBits {
-                zero: get(1).zero & get(2).zero,
-                one: get(1).one & get(2).one,
-            },
-            Opcode::Wrap => get(0),
-            Opcode::ExtendU => KnownBits {
-                zero: get(0).zero | !width_mask(f, args[0]),
-                one: get(0).one,
-            },
-            Opcode::ExtendS => {
-                let input = width_mask(f, args[0]);
-                let sign = (input >> 1) + 1;
-                KnownBits {
-                    zero: get(0).zero | if get(0).zero & sign != 0 { !input } else { 0 },
-                    one: get(0).one | if get(0).one & sign != 0 { !input } else { 0 },
-                }
-            }
-            Opcode::IShl | Opcode::IShrU | Opcode::IShrS => {
-                let Some(amount) = shift(f, args, mask) else {
-                    continue;
-                };
-                let source = get(0);
-                if opcode == Opcode::IShl {
-                    KnownBits {
-                        zero: (source.zero << amount) | ((1u64 << amount) - 1),
-                        one: source.one << amount,
-                    }
-                } else {
-                    let high = mask & !(mask >> amount);
-                    let sign = (mask >> 1) + 1;
-                    KnownBits {
-                        zero: (source.zero >> amount)
-                            | if opcode == Opcode::IShrU || source.zero & sign != 0 {
-                                high
-                            } else {
-                                0
-                            },
-                        one: (source.one >> amount)
-                            | if opcode == Opcode::IShrS && source.one & sign != 0 {
-                                high
-                            } else {
-                                0
-                            },
-                    }
-                }
-            }
-            _ => continue,
-        };
-        known.zero &= mask;
-        known.one &= mask;
-        update_fact(f, result, known, &mut facts, &mut pending, &mut queued);
     }
     facts
 }

@@ -5,6 +5,7 @@ use crate::{FunctionPass, OptConfig, PassOutcome, Profile};
 use cranelift_entity::SecondaryMap;
 use std::collections::VecDeque;
 use veloc_analyzer::AnalysisManager;
+use veloc_analyzer::value::bits::{constant, shift, width_mask};
 use veloc_mir::{FuncBody, Inst, Opcode, ScalarConst, Value};
 mod facts;
 use facts::{KnownBits, fact, known_bits, known_bits_with_returns};
@@ -279,28 +280,6 @@ fn simplify_conversions(
         }
         _ => false,
     }
-}
-
-fn width_mask(f: &FuncBody, value: Value) -> u64 {
-    let ty = f.dfg().value_type(value);
-    if ty.as_scalar().is_none() || !(ty.is_integer() || ty == veloc_mir::Type::BOOL) {
-        return 0;
-    }
-    match ty.element_bits() {
-        Some(bits @ 1..=64) => u64::MAX >> (64 - bits),
-        _ => 0,
-    }
-}
-
-fn constant(f: &FuncBody, value: Value) -> Option<u64> {
-    (width_mask(f, value) != 0)
-        .then(|| f.dfg().as_scalar_const(value).map(|c| c.to_bits()))
-        .flatten()
-}
-
-fn shift(f: &FuncBody, args: &[Value], mask: u64) -> Option<u32> {
-    let width = 64 - mask.leading_zeros();
-    Some((constant(f, *args.get(1)?)? % u64::from(width)) as u32)
 }
 
 fn demands(f: &FuncBody, insts: &[Inst]) -> SecondaryMap<Value, u64> {

@@ -1,6 +1,6 @@
 //! One half-open interval on the fixed-width integer circle, like LLVM's
 //! ConstantRange. Disconnected results are conservatively covered by one arc.
-use crate::rewrite::Fact;
+use super::Fact;
 use veloc_mir::{Inst, InstView, IntCC, Opcode, ScalarConst, Type, Value, dfg::DataFlowGraph};
 
 fn integer_bits(ty: Type) -> Option<u32> {
@@ -15,7 +15,7 @@ fn integer_bits(ty: Type) -> Option<u32> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct IntRange {
+pub struct IntRange {
     pub(crate) ty: Type,
     // lower > upper wraps through zero. Equal endpoints are reserved:
     // [0, 0) is empty; [MAX, MAX) is full.
@@ -96,34 +96,28 @@ impl IntRange {
         Some(Self::from_span(value.ty(), value.to_bits().into(), 1))
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.lower == 0 && self.upper == 0
     }
 
-    fn is_full(&self) -> bool {
+    pub fn is_full(&self) -> bool {
         self.lower == self.upper && !self.is_empty()
     }
 
-    pub(crate) fn contains(&self, value: u64) -> bool {
+    pub fn contains(&self, value: u64) -> bool {
         let distance =
             (u128::from(value) + self.modulus() - u128::from(self.lower)) % self.modulus();
         distance < self.len()
     }
 
-    pub(crate) fn singleton(&self) -> Option<ScalarConst> {
+    pub fn singleton(&self) -> Option<ScalarConst> {
         (self.len() == 1).then(|| ScalarConst::from_bits(self.ty, self.lower).unwrap())
     }
 
     pub(crate) fn fact(self) -> Fact {
         // Empty means an infeasible constraint, not a pending SCCP fact.
         assert!(!self.is_empty(), "empty range is not a value fact");
-        if let Some(value) = self.singleton() {
-            Fact::Constant(value)
-        } else if self.is_full() {
-            Fact::Varying
-        } else {
-            Fact::Range(self)
-        }
+        Fact::integer(self, Default::default())
     }
 
     /// Smallest covering arc. Ties prefer the smaller unsigned lower bound.
@@ -184,8 +178,20 @@ impl IntRange {
         )
     }
 
-    pub(crate) fn unsigned_min(&self) -> u64 {
+    pub fn unsigned_min(&self) -> u64 {
         self.unsigned_bounds().0 as u64
+    }
+
+    pub fn unsigned_max(&self) -> u64 {
+        self.unsigned_bounds().1 as u64
+    }
+
+    pub(crate) fn mask(&self) -> u64 {
+        (self.modulus() - 1) as u64
+    }
+
+    pub(crate) fn inclusive(ty: Type, lo: u64, hi: u64) -> Self {
+        Self::interval(ty, lo.into(), u128::from(hi) + 1)
     }
 
     fn bounds(&self, signed: bool) -> (i128, i128) {
@@ -364,17 +370,17 @@ impl IntRange {
 }
 /// Transfer a single integer result. Operations that can still trap, or whose
 /// semantics are unsupported, return None so callers retain the instruction.
-pub(crate) fn evaluate(
+pub fn evaluate(
     dfg: &DataFlowGraph,
     inst: Inst,
-    fact: impl Fn(Value) -> Fact,
+    mut fact: impl FnMut(Value) -> Fact,
 ) -> Option<Fact> {
     let &[result] = dfg.inst_results(inst) else {
         return None;
     };
     let ty = dfg.value_type(result);
     integer_bits(ty)?;
-    let range = |value| fact(value).range(dfg.value_type(value));
+    let mut range = |value| fact(value).range(dfg.value_type(value));
     let output = match (dfg.opcode(inst), dfg.operands(inst)) {
         (Opcode::Select, &[condition, yes, no]) => {
             return Some(fact(condition).select(fact(yes), fact(no)));
