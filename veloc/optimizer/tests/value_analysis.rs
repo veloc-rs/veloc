@@ -1,11 +1,10 @@
-use veloc_analyzer::{
-    AnalysisManager,
-    value::{Fact, ValueQuery, unique_successor},
-};
 use veloc_mir::{Block, FuncId, Inst, ModuleParser, Value};
-use veloc_optimizer::rewrite::MirFolding;
+use veloc_optimizer::{
+    AnalysisManager,
+    analysis::value::{Fact, ValueQuery, unique_successor},
+};
 
-fn active_edges(query: &ValueQuery<'_, MirFolding>, term: Inst) -> Vec<u32> {
+fn active_edges(query: &ValueQuery<'_>, term: Inst) -> Vec<u32> {
     query
         .function()
         .dfg()
@@ -35,13 +34,14 @@ fn sparse_table_edges_across_words_and_cache_invalidation() {
     let decls = Default::default();
     let mut am = AnalysisManager::new(body, &decls);
     let term = am.function().terminator(Block(0));
-    let query = am.values::<MirFolding>();
-    assert_eq!(active_edges(&query, term), [0, 1, 128, 129]);
-    assert!(!query.is_executable(Block(2)));
-    drop(query);
+    {
+        let query = am.values();
+        assert_eq!(active_edges(&query, term), [0, 1, 128, 129]);
+        assert!(!query.is_executable(Block(2)));
+    }
 
     am.function_mut().edit().set_operand(term, 0, Value(0));
-    let query = am.values::<MirFolding>();
+    let query = am.values();
     assert!(query.is_executable(Block(2)));
     assert!(
         query
@@ -70,7 +70,7 @@ fn edge_constraints_do_not_leak_between_siblings() {
     let body = module.body_mut(FuncId(0)).unwrap();
     let decls = Default::default();
     let mut am = AnalysisManager::new(body, &decls);
-    let mut query = am.values::<MirFolding>();
+    let mut query = am.values();
     let f = query.function();
     for (block, lo, hi) in [(1, 0, 99), (2, 100, u32::MAX as u64), (1, 0, 99)] {
         let fact = query.fact_at(Value(0), f.terminator(Block(block)));
@@ -106,7 +106,7 @@ fn narrowing_preserves_known_bits_on_block_arguments() {
     let decls = Default::default();
     let mut am = AnalysisManager::new(body, &decls);
     let term = am.function().terminator(Block(1));
-    let query = am.values::<MirFolding>();
+    let query = am.values();
     assert_eq!(active_edges(&query, term), [0, 2]);
     let view = query.function().dfg().inst(term);
     // Both live cases target block2, but they are distinct occurrences.
@@ -132,7 +132,7 @@ fn unique_successor_matches_executable_table_positions() {
     let decls = Default::default();
     let mut am = AnalysisManager::new(body, &decls);
     let term = am.function().terminator(Block(0));
-    let query = am.values::<MirFolding>();
+    let query = am.values();
     let view = query.function().dfg().inst(term);
     assert_eq!(active_edges(&query, term), [2]);
     assert_eq!(unique_successor(view, |v| query.fact(v)), Some(2));
@@ -142,4 +142,49 @@ fn unique_successor_matches_executable_table_positions() {
         unique_successor(view, |_| Fact::Constant(1u32.into())),
         Some(1)
     );
+}
+
+#[test]
+fn value_queries_share_one_solve_until_mutation() {
+    use veloc_profile::{Config, Mode, Profile};
+
+    let mut module = ModuleParser::new()
+        .parse(
+            "local function fold() -> i32
+             block0():
+               v0: i32 = iadd i32(2), i32(3)
+               return v0",
+        )
+        .unwrap();
+    module.validate().unwrap();
+    let body = module.body_mut(FuncId(0)).unwrap();
+    let decls = Default::default();
+    let profile = Profile::new(Config {
+        mode: Mode::Summary,
+        ..Config::default()
+    });
+    let evaluations = || {
+        profile
+            .report()
+            .summaries()
+            .flat_map(|summary| summary.metrics)
+            .find(|(metric, _)| metric.name == "sccp.evaluations")
+            .unwrap()
+            .1
+    };
+    let mut am = AnalysisManager::new(body, &decls).with_profile(profile.clone());
+    let add = am.function().layout().first_inst(Block(0)).unwrap();
+    let result = am.function().dfg().first_result(add).unwrap();
+    let two = am.function().dfg().operands(add)[0];
+    let value =
+        |am: &mut AnalysisManager<'_>| am.values().fact(result).constant().unwrap().to_bits();
+
+    assert_eq!(value(&mut am), 5);
+    let first = evaluations();
+    assert!(first > 0);
+    assert_eq!(value(&mut am), 5);
+    assert_eq!(evaluations(), first);
+    am.function_mut().edit().set_operand(add, 1, two);
+    assert_eq!(value(&mut am), 4);
+    assert!(evaluations() > first);
 }

@@ -1,8 +1,7 @@
 //! Trace required computations through instructions and block parameters, then
 //! remove the unmarked set together, including dead loop-carried computations.
-use crate::{FunctionPass, OptConfig, PassOutcome, Profile};
+use crate::{AnalysisManager, FunctionPass, OptConfig, PassOutcome, Profile};
 use cranelift_entity::SecondaryMap;
-use veloc_analyzer::AnalysisManager;
 use veloc_mir::text::printer::InstPrinter;
 use veloc_mir::{FuncBody, FuncDecls, Inst, InstView, Value, ValueDef};
 

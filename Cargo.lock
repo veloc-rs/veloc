@@ -882,11 +882,8 @@ version = "0.1.0"
 dependencies = [
  "bitvec",
  "cranelift-entity",
- "hashbrown 0.14.5",
- "smallvec",
  "veloc-collections",
  "veloc-mir",
- "veloc-profile",
  "veloc-types",
 ]
 
@@ -1009,6 +1006,7 @@ dependencies = [
 name = "veloc-optimizer"
 version = "0.1.0"
 dependencies = [
+ "bitvec",
  "cranelift-entity",
  "hashbrown 0.14.5",
  "log",

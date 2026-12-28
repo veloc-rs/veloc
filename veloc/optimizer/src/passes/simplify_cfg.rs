@@ -1,9 +1,8 @@
 //! Fold terminators and absorb linear jump chains before forwarding empty blocks.
 use super::BlockWorklist;
 use crate::rewrite;
-use crate::{FunctionPass, OptConfig, PassOutcome, Profile};
+use crate::{AnalysisManager, FunctionPass, OptConfig, PassOutcome, Profile};
 use cranelift_entity::SecondaryMap;
-use veloc_analyzer::AnalysisManager;
 use veloc_mir::{Block, FuncBody, Inst, InstView, Successor, SuccessorData, ValueDef};
 
 pub struct SimplifyCfgPass;

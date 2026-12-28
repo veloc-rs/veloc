@@ -1,10 +1,9 @@
 //! Dominator-scoped facts from conditional edges. A fact is installed only at
 //! a unique-predecessor successor and undone on leaving its dominator subtree.
 //! This exposes path-specific constants without cloning code or changing CFG.
-use crate::{FunctionPass, OptConfig, PassOutcome, Profile};
+use crate::analysis::value::{Fact, PathFacts, range};
+use crate::{AnalysisManager, FunctionPass, OptConfig, PassOutcome, Profile};
 use cranelift_entity::{EntitySet, SecondaryMap};
-use veloc_analyzer::AnalysisManager;
-use veloc_analyzer::value::{Fact, PathFacts, range};
 use veloc_mir::{Block, EdgeRef, FuncBody, InstView, ScalarConst};
 
 pub struct PredicatePass;

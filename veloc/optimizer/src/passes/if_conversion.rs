@@ -1,7 +1,6 @@
 //! Convert cheap conditional computations to boolean expressions and selects.
-use crate::{FunctionPass, OptConfig, PassOutcome, Profile};
+use crate::{AnalysisManager, FunctionPass, OptConfig, PassOutcome, Profile};
 use std::collections::HashMap;
-use veloc_analyzer::AnalysisManager;
 use veloc_mir::{
     FuncBody, Inst, InstView, Opcode, ScalarConst, Successor, SuccessorData, Type, Value,
 };

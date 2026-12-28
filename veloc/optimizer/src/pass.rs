@@ -1,6 +1,5 @@
-use crate::{Error, Profile, Result};
+use crate::{AnalysisManager, Error, Profile, Result};
 use hashbrown::HashSet;
-use veloc_analyzer::AnalysisManager;
 use veloc_mir::Module;
 
 /// Whether a pass changed IR. Analysis invalidation belongs to the editor,

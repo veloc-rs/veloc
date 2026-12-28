@@ -1,6 +1,6 @@
 //! Bounded, demand-driven queries over a converged, immutable snapshot.
-use super::{Fact, Fold, Folding, ValueFacts, range};
-use core::marker::PhantomData;
+use super::{Fact, ValueFacts, range};
+use crate::rewrite::{self, Fold};
 use hashbrown::HashMap;
 use smallvec::SmallVec;
 use veloc_mir::{
@@ -9,8 +9,7 @@ use veloc_mir::{
 
 type Inputs<'a> = SmallVec<[(EdgeRef, Successor<'a>); 2]>;
 
-pub struct ValueQuery<'a, F> {
-    folding: PhantomData<F>,
+pub struct ValueQuery<'a> {
     f: &'a FuncBody,
     facts: &'a ValueFacts,
     // Keep only the current block's projection. Consumers visit in layout order.
@@ -18,14 +17,13 @@ pub struct ValueQuery<'a, F> {
     local: HashMap<Value, Fact>,
 }
 
-impl<'a, F: Folding> ValueQuery<'a, F> {
-    pub(crate) fn new(f: &'a FuncBody, facts: &'a ValueFacts) -> Self {
+impl<'a> ValueQuery<'a> {
+    pub(in crate::analysis) fn new(f: &'a FuncBody, facts: &'a ValueFacts) -> Self {
         Self {
             f,
             facts,
             inputs: None,
             local: HashMap::new(),
-            folding: PhantomData,
         }
     }
 
@@ -112,7 +110,7 @@ impl<'a, F: Folding> ValueQuery<'a, F> {
         let f = self.f;
         let facts = self.facts;
         let dfg = f.dfg();
-        if dfg.inst_results(inst).len() != 1 || !F::can_fold(dfg.opcode(inst)) {
+        if dfg.inst_results(inst).len() != 1 || !rewrite::can_fold(dfg.opcode(inst)) {
             return None;
         }
         let block = f.layout().inst_block(inst)?;
@@ -138,7 +136,7 @@ impl<'a, F: Folding> ValueQuery<'a, F> {
                     facts.fact(f, v).constant()
                 }
             };
-            let folds = F::fold(dfg, inst, constant)?;
+            let folds = rewrite::fold_inst(dfg, inst, constant)?;
             let c = match folds.as_slice() {
                 [Fold::Constant(c)] => *c,
                 [Fold::Operand(i)] => constant(args[*i])?,

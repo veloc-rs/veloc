@@ -1,9 +1,8 @@
 //! Eliminate redundant block parameters through their incoming dependencies.
 //! A component with one external input aliases that value. Components with
 //! multiple external inputs are searched for redundant inner components.
-use crate::{FunctionPass, OptConfig, PassOutcome, Profile};
+use crate::{AnalysisManager, FunctionPass, OptConfig, PassOutcome, Profile};
 use cranelift_entity::SecondaryMap;
-use veloc_analyzer::AnalysisManager;
 use veloc_mir::{FuncBody, Value};
 
 struct Parameters {

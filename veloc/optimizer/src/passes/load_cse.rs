@@ -1,8 +1,7 @@
 //! Reuse a dominating load only when every intervening path preserves memory.
 //! This needs no language-specific alias assumptions and never speculates a read.
-use crate::{FunctionPass, OptConfig, PassOutcome, Profile};
+use crate::{AnalysisManager, FunctionPass, OptConfig, PassOutcome, Profile};
 use hashbrown::{HashMap, HashSet};
-use veloc_analyzer::AnalysisManager;
 use veloc_mir::memory::{Address, Location};
 use veloc_mir::{Block, FuncBody, Inst, Opcode, Type};
 use veloc_types::{DataLayout, Region};

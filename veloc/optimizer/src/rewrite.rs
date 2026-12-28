@@ -3,8 +3,15 @@
 //! when to apply the returned results.
 use crate::passes::expression::{ExprValue, Expressions};
 use smallvec::SmallVec;
-pub use veloc_analyzer::value::Fold;
 use veloc_mir::{Block, FuncBody, Inst, InstFields, Opcode, ScalarConst, Type, Value};
+
+/// A replacement for one instruction result. Operand indices refer to the
+/// original argument order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fold {
+    Operand(usize),
+    Constant(ScalarConst),
+}
 
 pub(crate) fn used_outside(f: &FuncBody, block: Block, value: Value) -> bool {
     f.dfg()
@@ -19,23 +26,6 @@ mod local {
 
 pub(crate) use local::validate_fields;
 pub use local::{can_fold, fold};
-
-/// Generated MIR folding semantics for `AnalysisManager::values`.
-pub struct MirFolding;
-
-impl veloc_analyzer::value::Folding for MirFolding {
-    fn can_fold(opcode: Opcode) -> bool {
-        can_fold(opcode)
-    }
-
-    fn fold(
-        dfg: &veloc_mir::dfg::DataFlowGraph,
-        inst: Inst,
-        constant: impl FnMut(Value) -> Option<ScalarConst>,
-    ) -> Option<SmallVec<[Fold; 2]>> {
-        fold_inst(dfg, inst, constant)
-    }
-}
 
 /// Pattern literals are masked to the operand width. An unknown constant proves
 /// neither equality nor inequality, in direct reductions, guards or queries.

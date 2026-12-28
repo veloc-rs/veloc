@@ -1,11 +1,13 @@
 extern crate alloc;
 
+pub mod analysis;
 mod error;
 pub mod manager;
 pub mod pass;
 pub mod passes;
 pub mod rewrite;
 
+pub use analysis::AnalysisManager;
 pub use error::Error;
 pub use manager::PassManager;
 pub use pass::{FunctionPass, ModulePass, OptConfig, PassOutcome};

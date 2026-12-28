@@ -1,10 +1,8 @@
-use crate::pass::{FunctionPass, ModulePass, OptConfig};
 use crate::passes::dce;
+use crate::{AnalysisManager, FunctionPass, ModulePass, OptConfig, Profile};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
-use veloc_analyzer::AnalysisManager;
 use veloc_mir::Module;
-use veloc_profile::Profile;
 
 enum Pass {
     Function(Box<dyn FunctionPass>),

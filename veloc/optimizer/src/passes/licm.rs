@@ -1,11 +1,8 @@
 //! Hoist speculatable, loop-invariant computations into existing preheaders.
 //! Mutable loads and trapping operations require additional proofs and stay put.
-use crate::{FunctionPass, OptConfig, PassOutcome, Profile};
+use crate::{AnalysisManager, FunctionPass, OptConfig, PassOutcome, Profile};
 use std::collections::{BTreeMap, BTreeSet};
-use veloc_analyzer::{
-    AnalysisManager,
-    graph::{DominatorTree, LoopInfo},
-};
+use veloc_analyzer::graph::{DominatorTree, LoopInfo};
 use veloc_mir::{Block, ValueDef};
 
 pub struct LicmPass;

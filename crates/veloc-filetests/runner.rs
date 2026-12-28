@@ -5,7 +5,9 @@ mod compiler;
 use filecheck::{CheckerBuilder, NO_VARIABLES};
 use libtest_mimic::{Arguments, Trial};
 use veloc_mir::{Module, ModuleParser};
-use veloc_optimizer::{DcePass, ExpressionPass, OptConfig, PassManager, passes::expression};
+use veloc_optimizer::{
+    AnalysisManager, DcePass, ExpressionPass, OptConfig, PassManager, passes::expression,
+};
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -15,7 +17,7 @@ fn main() {
     discover(&root, &root, &mut tests).expect("discover file tests");
     assert!(!tests.is_empty(), "no file tests discovered");
     tests.push(Trial::test("analysis/function-scoped-invalidation", || {
-        use veloc_analyzer::{AnalysisManager, analyze_liveness};
+        use veloc_analyzer::analyze_liveness;
         let module = ModuleParser::new()
             .parse("local function main(v0: i32, v1: i32) -> i32\nblock0():\n  return v0\n")?;
         let mut data = module;

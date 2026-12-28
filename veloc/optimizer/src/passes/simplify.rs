@@ -1,11 +1,10 @@
 //! Worklist constant propagation and single-instruction reductions. Structural
 //! expression rules run in ExpressionPass; directed rewrites come from spec.
 //! Every CFG edge is considered; this pass does not prune branches.
-use crate::{FunctionPass, OptConfig, PassOutcome, Profile, rewrite};
+use crate::{AnalysisManager, FunctionPass, OptConfig, PassOutcome, Profile, rewrite};
 use cranelift_entity::SecondaryMap;
 use smallvec::SmallVec;
 use std::collections::VecDeque;
-use veloc_analyzer::AnalysisManager;
 use veloc_mir::{Block, FuncBody, Inst, InstView, Int, Value};
 
 pub struct SimplifyPass;

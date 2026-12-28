@@ -1,10 +1,8 @@
 //! Monotone known-bit propagation through values, block arguments and calls.
-use super::{constant, width_mask};
+use super::{KnownBits, constant, width_mask};
 use cranelift_entity::SecondaryMap;
 use std::collections::VecDeque;
 use veloc_mir::{FuncBody, Inst, Value};
-
-pub(super) use veloc_analyzer::value::KnownBits;
 
 pub(super) fn fact(
     f: &FuncBody,

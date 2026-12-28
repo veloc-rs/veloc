@@ -1,12 +1,9 @@
 //! Rotate simple guarded loops without assuming a nonzero trip count.
 //! The first header remains the entry guard. Its values become body/exit
 //! parameters, so the latch can test the next iteration without an extra jump.
-use crate::{FunctionPass, OptConfig, PassOutcome, Profile};
+use crate::{AnalysisManager, FunctionPass, OptConfig, PassOutcome, Profile};
 use std::collections::{HashMap, HashSet};
-use veloc_analyzer::{
-    AnalysisManager,
-    graph::{DominatorTree, LoopInfo},
-};
+use veloc_analyzer::graph::{DominatorTree, LoopInfo};
 use veloc_mir::{InstView, Value};
 
 pub struct RotatePass;

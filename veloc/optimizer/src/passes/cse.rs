@@ -1,11 +1,10 @@
 //! Dominance-scoped commoning after code motion and recurrence construction.
 //! The generated instruction view includes every property in equality/hash.
-use crate::{FunctionPass, OptConfig, PassOutcome, Profile};
+use crate::{AnalysisManager, FunctionPass, OptConfig, PassOutcome, Profile};
 use std::{
     collections::{HashMap, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
 };
-use veloc_analyzer::AnalysisManager;
 use veloc_mir::Inst;
 
 pub struct CsePass;

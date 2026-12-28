@@ -1,14 +1,13 @@
 //! Backward demanded bits and forward known bits for scalar integer operations.
 //! Unknown operations observe every input bit. Forward facts meet at block
 //! parameters; module summaries can additionally describe direct call results.
-use crate::{FunctionPass, OptConfig, PassOutcome, Profile};
+use crate::analysis::value::bits::{KnownBits, constant, shift, width_mask};
+use crate::{AnalysisManager, FunctionPass, OptConfig, PassOutcome, Profile};
 use cranelift_entity::SecondaryMap;
 use std::collections::VecDeque;
-use veloc_analyzer::AnalysisManager;
-use veloc_analyzer::value::bits::{constant, shift, width_mask};
 use veloc_mir::{FuncBody, Inst, Opcode, ScalarConst, Value};
 mod facts;
-use facts::{KnownBits, fact, known_bits, known_bits_with_returns};
+use facts::{fact, known_bits, known_bits_with_returns};
 mod memory;
 mod returns;
 pub use returns::ReturnBitsPass;

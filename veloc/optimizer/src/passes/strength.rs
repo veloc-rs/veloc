@@ -1,9 +1,9 @@
 //! Replace affine induction products with modular recurrences.
 //! Width is unchanged: wrapping i32 induction never becomes an unbounded pointer
 //! increment. Extensions and pointer formation remain after the recurrence.
-use crate::{FunctionPass, OptConfig, PassOutcome, Profile};
+use crate::{AnalysisManager, FunctionPass, OptConfig, PassOutcome, Profile};
 use smallvec::SmallVec;
-use veloc_analyzer::{AnalysisManager, graph::DominatorTree};
+use veloc_analyzer::graph::DominatorTree;
 use veloc_mir::{EdgeEdit, FuncBody, InstView, Opcode, Value, ValueDef};
 
 pub struct StrengthPass;

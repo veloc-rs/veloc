@@ -1,5 +1,7 @@
 //! SSA values and executable successor occurrences reach a joint fixed point.
-use super::{Fact, Fold, Folding, KnownBits, edges, range};
+use super::{Fact, KnownBits, edges, range};
+use crate::Profile;
+use crate::rewrite::{self, Fold};
 use alloc::collections::VecDeque;
 use cranelift_entity::SecondaryMap;
 use veloc_mir::{Block, EdgeRef, FuncBody, Inst, InstView, Opcode, Value, ValueDef};
@@ -10,14 +12,10 @@ use veloc_mir::{Block, EdgeRef, FuncBody, Inst, InstView, Opcode, Value, ValueDe
 pub struct ValueFacts {
     values: SecondaryMap<Value, Fact>,
     edges: edges::ExecutableEdges,
-    #[cfg(feature = "profile")]
-    pub(crate) evaluations: u64,
-    #[cfg(feature = "profile")]
-    pub(crate) updates: u64,
 }
 
 impl ValueFacts {
-    pub(crate) fn compute<F: Folding>(f: &FuncBody) -> Self {
+    pub(in crate::analysis) fn compute(f: &FuncBody, profile: &Profile) -> Self {
         let mut solver = Solver {
             f,
             facts: Self::default(),
@@ -25,6 +23,8 @@ impl ValueFacts {
             incoming: SecondaryMap::new(),
             queued: SecondaryMap::new(),
             work: VecDeque::new(),
+            evaluations: 0,
+            updates: 0,
         };
         solver.activate(f.entry_block());
         while let Some(inst) = solver.work.pop_front() {
@@ -32,13 +32,12 @@ impl ValueFacts {
             if f.dfg().opcode(inst).is_terminator() {
                 solver.visit_terminator(inst);
             } else {
-                #[cfg(feature = "profile")]
-                {
-                    solver.facts.evaluations += 1;
-                }
-                solver.visit_inst::<F>(inst);
+                solver.evaluations += 1;
+                solver.visit_inst(inst);
             }
         }
+        profile.count("sccp.evaluations", solver.evaluations);
+        profile.count("sccp.updates", solver.updates);
         solver.facts
     }
 
@@ -92,6 +91,8 @@ struct Solver<'f> {
     incoming: SecondaryMap<Block, usize>,
     queued: SecondaryMap<Inst, bool>,
     work: VecDeque<Inst>,
+    evaluations: u64,
+    updates: u64,
 }
 
 impl Solver<'_> {
@@ -132,10 +133,7 @@ impl Solver<'_> {
             }
         }
         self.facts.values[value] = next;
-        #[cfg(feature = "profile")]
-        {
-            self.facts.updates += 1;
-        }
+        self.updates += 1;
         for site in self.f.dfg().uses(value) {
             let inst = site.inst();
             if self
@@ -171,7 +169,7 @@ impl Solver<'_> {
         }
     }
 
-    fn visit_inst<F: Folding>(&mut self, inst: Inst) {
+    fn visit_inst(&mut self, inst: Inst) {
         let f = self.f;
         let dfg = f.dfg();
         let results = dfg.inst_results(inst);
@@ -181,9 +179,9 @@ impl Solver<'_> {
         let args = dfg.operands(inst);
         let opcode = dfg.opcode(inst);
         let fact = |v| self.facts.fact(f, v);
-        let next = if !F::can_fold(opcode) {
+        let next = if !rewrite::can_fold(opcode) {
             Fact::Varying
-        } else if let Some(folds) = F::fold(dfg, inst, |v| fact(v).constant()) {
+        } else if let Some(folds) = rewrite::fold_inst(dfg, inst, |v| fact(v).constant()) {
             for (&value, fold) in results.iter().zip(folds) {
                 let result = match fold {
                     Fold::Operand(i) => self.facts.fact(f, args[i]),

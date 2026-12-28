@@ -6,11 +6,11 @@ mod graph;
 mod matching;
 mod storage;
 
-use crate::{FunctionPass, OptConfig, PassOutcome, Profile};
+use crate::{AnalysisManager, FunctionPass, OptConfig, PassOutcome, Profile};
 use graph::{Graph, InstKind};
 use storage::Storage;
 pub(crate) use storage::{Expressions, Value as ExprValue};
-use veloc_analyzer::{AnalysisManager, Dominators};
+use veloc_analyzer::Dominators;
 use veloc_mir::{FuncBody, Inst};
 
 /// Relative costs of movable operations, not total

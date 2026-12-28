@@ -4,11 +4,10 @@ mod ssa;
 mod trace;
 
 use super::BlockWorklist;
-use crate::{FunctionPass, OptConfig, PassOutcome, Profile, rewrite};
+use crate::analysis::value::{Fact, unique_successor};
+use crate::{AnalysisManager, FunctionPass, OptConfig, PassOutcome, Profile, rewrite};
 use hashbrown::{HashMap, HashSet};
 use smallvec::SmallVec;
-use veloc_analyzer::AnalysisManager;
-use veloc_analyzer::value::{Fact, unique_successor};
 use veloc_mir::{Block, EdgeEdit, FuncBody, Inst, InstView, Value, ValueDef};
 
 pub struct ThreadingPass;

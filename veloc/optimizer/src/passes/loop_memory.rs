@@ -1,8 +1,8 @@
 //! Carry a stored value around a simple loop instead of loading it again.
 //! Stores remain at their original positions: potentially aliasing reads still
 //! observe every write. No type-based alias assumption is required.
-use crate::{FunctionPass, OptConfig, PassOutcome, Profile};
-use veloc_analyzer::{AnalysisManager, graph::LoopInfo};
+use crate::{AnalysisManager, FunctionPass, OptConfig, PassOutcome, Profile};
+use veloc_analyzer::graph::LoopInfo;
 use veloc_mir::{InstView, ValueDef};
 
 pub struct LoopMemoryPass;

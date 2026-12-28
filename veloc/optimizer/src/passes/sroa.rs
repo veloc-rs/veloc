@@ -1,10 +1,7 @@
 //! Partition private objects by intersecting byte ranges. Normalize the
 //! representation of a partition before constructing SSA for it.
-use crate::{FunctionPass, OptConfig, PassOutcome, Profile};
-use veloc_analyzer::{
-    AnalysisManager,
-    stack::{SlotAccess, visit_partitions},
-};
+use crate::{AnalysisManager, FunctionPass, OptConfig, PassOutcome, Profile};
+use veloc_analyzer::stack::{SlotAccess, visit_partitions};
 use veloc_mir::{FuncBody, InstView, Int, Opcode, Type, Value, function::InstOrder};
 
 pub struct SroaPass;

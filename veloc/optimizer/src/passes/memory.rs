@@ -1,8 +1,7 @@
 //! Block-local forwarding and elimination of redundant loads and stores.
-use crate::{FunctionPass, OptConfig, PassOutcome, Profile};
+use crate::{AnalysisManager, FunctionPass, OptConfig, PassOutcome, Profile};
 use hashbrown::HashSet;
 use std::collections::VecDeque;
-use veloc_analyzer::AnalysisManager;
 use veloc_mir::{
     FuncBody, FuncDecls, Inst, InstView, Opcode, Type, Value,
     memory::{Access, ByteRange, Location},

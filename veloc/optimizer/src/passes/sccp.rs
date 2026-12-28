@@ -1,7 +1,6 @@
 //! Apply sparse propagation results only after the value and edge fixed point.
-use crate::rewrite::MirFolding;
-use crate::{FunctionPass, OptConfig, PassOutcome, Profile};
-use veloc_analyzer::{AnalysisManager, value::ValueQuery};
+use crate::analysis::value::ValueQuery;
+use crate::{AnalysisManager, FunctionPass, OptConfig, PassOutcome, Profile};
 use veloc_mir::{Block, EdgeEdit, EdgeRef, FuncBody, Inst, InstView, ScalarConst, Value};
 
 pub struct SccpPass;
@@ -16,14 +15,10 @@ impl FunctionPass for SccpPass {
     }
 
     fn run(&self, am: &mut AnalysisManager<'_>, _: &OptConfig, metrics: &Profile) -> PassOutcome {
-        let plan = Plan::collect(am.values::<MirFolding>());
+        let plan = Plan::collect(am.values());
         metrics.count("sccp.constants", plan.constants.len() as u64);
         metrics.count("sccp.branches", plan.branches.len() as u64);
-        if plan.constants.is_empty()
-            && plan.folded.is_empty()
-            && plan.branches.is_empty()
-            && plan.tables.is_empty()
-        {
+        if plan.is_empty() {
             return PassOutcome::Unchanged;
         }
         plan.apply(am.function_mut());
@@ -40,7 +35,14 @@ struct Plan {
 }
 
 impl Plan {
-    fn collect(mut query: ValueQuery<'_, MirFolding>) -> Self {
+    fn is_empty(&self) -> bool {
+        self.constants.is_empty()
+            && self.folded.is_empty()
+            && self.branches.is_empty()
+            && self.tables.is_empty()
+    }
+
+    fn collect(mut query: ValueQuery<'_>) -> Self {
         let mut plan = Self::default();
         let f = query.function();
         let dfg = f.dfg();
@@ -83,7 +85,7 @@ impl Plan {
         plan
     }
 
-    fn branch(&mut self, query: &ValueQuery<'_, MirFolding>, block: Block) {
+    fn branch(&mut self, query: &ValueQuery<'_>, block: Block) {
         let f = query.function();
         let inst = f.terminator(block);
         let view = f.dfg().inst(inst);

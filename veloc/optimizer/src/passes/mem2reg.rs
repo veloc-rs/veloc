@@ -1,10 +1,8 @@
 //! Promote initialized private stack cells to pruned SSA. SROA determines
 //! the representation of overlapping accesses before promotion.
-use crate::{FunctionPass, OptConfig, PassOutcome, Profile};
+use crate::{AnalysisManager, FunctionPass, OptConfig, PassOutcome, Profile};
 use cranelift_entity::{EntitySet, SecondaryMap};
-use veloc_analyzer::{
-    AnalysisManager, Dominators, graph::IteratedDominanceFrontier, stack::visit_partitions,
-};
+use veloc_analyzer::{Dominators, graph::IteratedDominanceFrontier, stack::visit_partitions};
 use veloc_mir::{Block, FuncBody, Inst, InstView, Opcode, Type, Value};
 
 pub struct Mem2RegPass;

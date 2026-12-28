@@ -10,7 +10,8 @@ veloc-policy.workspace = true
 veloc-bytecode = { workspace = true }
 veloc-types = { workspace = true }
 veloc-mir = { workspace = true, features = ["std"] }
-veloc-analyzer = { workspace = true, features = ["profile"] }
+veloc-analyzer.workspace = true
+bitvec.workspace = true
 hashbrown = { workspace = true }
 log = { workspace = true }
 smallvec = { workspace = true }

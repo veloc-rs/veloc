@@ -1,8 +1,8 @@
 //! Thread an edge without cloning instructions. Facts never cross sibling edges.
+use crate::analysis::value::{PathFacts, unique_successor};
 use crate::rewrite::{self, Fold};
 use cranelift_entity::SecondaryMap;
 use smallvec::SmallVec;
-use veloc_analyzer::value::{PathFacts, unique_successor};
 use veloc_mir::{Block, EdgeEdit, FuncBody, FuncDecls, Inst, InstView, Successor};
 
 pub(super) fn run(f: &mut FuncBody, decls: &FuncDecls) -> u64 {

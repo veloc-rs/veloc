@@ -1,7 +1,6 @@
-use crate::Dominators;
-use crate::liveness::{Liveness, analyze_liveness};
-use crate::value::{Folding, ValueFacts, ValueQuery};
-use core::any::TypeId;
+use super::value::{ValueFacts, ValueQuery};
+use crate::Profile;
+use veloc_analyzer::{Dominators, Liveness, analyze_liveness};
 use veloc_mir::{FuncBody, FuncDecls};
 
 /// Analyses belong to one borrowed function. Exclusive mutation conservatively
@@ -9,11 +8,10 @@ use veloc_mir::{FuncBody, FuncDecls};
 pub struct AnalysisManager<'f> {
     func: &'f mut FuncBody,
     decls: &'f FuncDecls,
-    #[cfg(feature = "profile")]
-    profile: veloc_profile::Profile,
+    profile: Profile,
     liveness: Option<Liveness>,
     dominators: Option<Dominators>,
-    values: Option<(TypeId, ValueFacts)>,
+    values: Option<ValueFacts>,
 }
 
 impl<'f> AnalysisManager<'f> {
@@ -21,16 +19,14 @@ impl<'f> AnalysisManager<'f> {
         Self {
             func,
             decls,
-            #[cfg(feature = "profile")]
-            profile: veloc_profile::Profile::default(),
+            profile: Profile::default(),
             liveness: None,
             dominators: None,
             values: None,
         }
     }
 
-    #[cfg(feature = "profile")]
-    pub fn with_profile(mut self, profile: veloc_profile::Profile) -> Self {
+    pub fn with_profile(mut self, profile: Profile) -> Self {
         self.profile = profile;
         self
     }
@@ -49,30 +45,24 @@ impl<'f> AnalysisManager<'f> {
     }
 
     pub fn liveness(&mut self) -> &Liveness {
-        #[cfg(feature = "profile")]
         if self.liveness.is_some() {
             self.profile.count("analysis.liveness.cache_hits", 1);
         }
         self.liveness.get_or_insert_with(|| {
-            #[cfg(feature = "profile")]
             let scope = self.profile.scope("analysis.liveness", 0);
             let result = analyze_liveness(self.func);
-            #[cfg(feature = "profile")]
             scope.success();
             result
         })
     }
 
     pub fn dominators(&mut self) -> &Dominators {
-        #[cfg(feature = "profile")]
         if self.dominators.is_some() {
             self.profile.count("analysis.dominators.cache_hits", 1);
         }
         self.dominators.get_or_insert_with(|| {
-            #[cfg(feature = "profile")]
             let scope = self.profile.scope("analysis.dominators", 0);
             let result = Dominators::compute(self.func.cfg(), self.func.entry_block());
-            #[cfg(feature = "profile")]
             scope.success();
             result
         })
@@ -86,18 +76,11 @@ impl<'f> AnalysisManager<'f> {
     }
 
     /// The result and its source MIR share a borrow, released before edits.
-    pub fn values<F: Folding>(&mut self) -> ValueQuery<'_, F> {
-        let key = TypeId::of::<F>();
-        if self.values.as_ref().is_none_or(|(id, _)| *id != key) {
-            let facts = ValueFacts::compute::<F>(self.func);
-            #[cfg(feature = "profile")]
-            {
-                self.profile.count("sccp.evaluations", facts.evaluations);
-                self.profile.count("sccp.updates", facts.updates);
-            }
-            self.values = Some((key, facts));
-        }
-        ValueQuery::new(self.func, &self.values.as_ref().unwrap().1)
+    pub fn values(&mut self) -> ValueQuery<'_> {
+        let facts = self
+            .values
+            .get_or_insert_with(|| ValueFacts::compute(self.func, &self.profile));
+        ValueQuery::new(self.func, facts)
     }
 
     pub fn invalidate(&mut self) {
