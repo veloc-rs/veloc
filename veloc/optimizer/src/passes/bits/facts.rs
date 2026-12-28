@@ -36,11 +36,9 @@ pub(super) fn known_bits_with_returns(
     let mut facts = SecondaryMap::<Value, KnownBits>::new();
     let mut incoming = SecondaryMap::<Value, Vec<Value>>::new();
     for &inst in insts {
-        f.dfg().inst(inst).visit_successors(|edge| {
-            for (&param, &arg) in f.dfg().block_params(edge.block).iter().zip(edge.args) {
-                incoming[param].push(arg);
-            }
-        });
+        for (param, arg) in f.dfg().edge_arguments(inst) {
+            incoming[param].push(arg);
+        }
     }
     let mut pending: VecDeque<_> = insts.iter().copied().collect();
     let mut queued = SecondaryMap::<Inst, bool>::new();
@@ -49,24 +47,28 @@ pub(super) fn known_bits_with_returns(
     }
     while let Some(inst) = pending.pop_front() {
         queued[inst] = false;
-        f.dfg().inst(inst).visit_successors(|edge| {
-            for &param in f.dfg().block_params(edge.block) {
-                let mask = width_mask(f, param);
-                if mask == 0 {
-                    continue;
+        if f.dfg().opcode(inst).is_terminator() {
+            // The meet already includes every incoming argument, even for parallel edges.
+            let block = f.layout().inst_block(inst).unwrap();
+            for &dest in f.cfg().succs(block) {
+                for &param in f.dfg().block_params(dest) {
+                    let mask = width_mask(f, param);
+                    if mask == 0 {
+                        continue;
+                    }
+                    let mut known = KnownBits {
+                        zero: mask,
+                        one: mask,
+                    };
+                    for &arg in &incoming[param] {
+                        let input = fact(f, &facts, arg);
+                        known.zero &= input.zero;
+                        known.one &= input.one;
+                    }
+                    update_fact(f, param, known, &mut facts, &mut pending, &mut queued);
                 }
-                let mut known = KnownBits {
-                    zero: mask,
-                    one: mask,
-                };
-                for &arg in &incoming[param] {
-                    let input = fact(f, &facts, arg);
-                    known.zero &= input.zero;
-                    known.one &= input.one;
-                }
-                update_fact(f, param, known, &mut facts, &mut pending, &mut queued);
             }
-        });
+        }
         if let veloc_mir::InstView::Call { func_id, .. } = f.dfg().inst(inst) {
             for (&result, &known) in f.dfg().inst_results(inst).iter().zip(&returns[func_id]) {
                 update_fact(f, result, known, &mut facts, &mut pending, &mut queued);

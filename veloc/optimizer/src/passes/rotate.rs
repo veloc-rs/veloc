@@ -7,7 +7,7 @@ use veloc_analyzer::{
     AnalysisManager,
     graph::{DominatorTree, LoopInfo},
 };
-use veloc_mir::{InstView, Value, function::EdgeRef};
+use veloc_mir::{InstView, Value};
 
 pub struct RotatePass;
 impl FunctionPass for RotatePass {
@@ -58,11 +58,7 @@ impl FunctionPass for RotatePass {
             else {
                 continue;
             };
-            let (condition, yes, no) = (
-                condition,
-                veloc_mir::SuccessorData::new(then_dest.block, then_dest.args),
-                veloc_mir::SuccessorData::new(else_dest.block, else_dest.args),
-            );
+            let (condition, yes, no) = (condition, then_dest.into_owned(), else_dest.into_owned());
             let mut members = HashSet::from([header]);
             let mut pending = vec![latch];
             while let Some(b) = pending.pop() {
@@ -151,35 +147,20 @@ impl FunctionPass for RotatePass {
                     next.insert(old, new);
                 }
             }
-            let remap = |edge: &veloc_mir::SuccessorData, values: &HashMap<Value, Value>| {
-                let mut args: Vec<_> = edge
-                    .args
-                    .iter()
-                    .map(|v| values.get(v).copied().unwrap_or(*v))
-                    .collect();
-                args.extend(carried.iter().map(|v| values.get(v).copied().unwrap_or(*v)));
-                veloc_mir::SuccessorData::new(edge.block, &args)
+            f.edit().rewrite_edges(branch, |_, _, edge| {
+                let mut dest = edge.into_owned();
+                dest.args.extend_from_slice(&carried);
+                Some(dest)
+            });
+            let remap = |mut edge: veloc_mir::SuccessorData| {
+                edge.args.extend_from_slice(&carried);
+                for arg in &mut edge.args {
+                    *arg = next.get(arg).copied().unwrap_or(*arg);
+                }
+                edge
             };
-            let first_yes = remap(&yes, &HashMap::new());
-            let first_no = remap(&no, &HashMap::new());
-            f.edit().redirect_edge(
-                EdgeRef {
-                    inst: branch,
-                    index: 0,
-                },
-                yes.block,
-                &first_yes.args,
-            );
-            f.edit().redirect_edge(
-                EdgeRef {
-                    inst: branch,
-                    index: 1,
-                },
-                no.block,
-                &first_no.args,
-            );
-            let next_yes = remap(&yes, &next);
-            let next_no = remap(&no, &next);
+            let next_yes = remap(yes);
+            let next_no = remap(no);
             let condition = next.get(&condition).copied().unwrap_or(condition);
             f.edit().replace_inst(latch_end, |w| {
                 w.br(condition, next_yes.as_view(), next_no.as_view())

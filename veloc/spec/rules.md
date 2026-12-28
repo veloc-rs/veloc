@@ -302,12 +302,16 @@ them uses `FuncEditor::fold_to_edge` or `rewrite_branch` for the complete edit.
 `SimplifyCfgPass` visits blocks in reverse postorder. It folds each terminator
 and merges the entire linear jump chain into its head. After substituting block
 parameters, it folds the new terminator before forwarding edges through any
-remaining empty jumps. A changed empty jump puts its predecessors back on the
-worklist. Merges update CFG edges immediately and leave the absorbed blocks
-isolated. After a merge, redirection or loss of distinct successors, the next
-traversal removes dead blocks in bulk and revisits the surviving blocks.
-SCCP and threading use the fact-based
-`successors` query without editing IR during analysis. `SimplifyPass` skips terminators.
+remaining empty jumps. Forwarding uses `FuncEditor::rewrite_edges` so each
+replacement sees the original branch arguments. A changed empty jump puts its
+predecessors back on the worklist. Merges update CFG edges immediately and
+leave the absorbed blocks isolated. After a merge, redirection or loss of
+distinct successors, the next traversal removes dead blocks in bulk and
+revisits the surviving blocks.
+SCCP and threading use the fact-based `successors` query without editing IR
+during analysis. Threading interns constants for accepted paths and commits
+their replacements together with `apply_edge_edits`. `SimplifyPass` skips
+terminators.
 
 `IfConversionPass` merges branches with a common complete successor into boolean
 `IOr`/`IAnd` expressions, optionally negating the second condition. It speculates

@@ -29,9 +29,11 @@ fn add_param_supplies_each_incoming_edge() {
         [Value(2), Value(1)][edge.index as usize]
     });
     assert_eq!(func.dfg().block_params(block), [Value(3), param]);
-    let branch = func.dfg().inst(inst);
-    assert_eq!(branch.successor(0).unwrap().args, [Value(1), Value(2)]);
-    assert_eq!(branch.successor(1).unwrap().args, [Value(2), Value(1)]);
+    assert!(
+        func.incoming_edges(block)
+            .map(|(_, edge)| edge.args)
+            .eq([&[Value(1), Value(2)][..], &[Value(2), Value(1)][..]])
+    );
     module.validate().unwrap();
 }
 
@@ -56,10 +58,10 @@ fn editing_one_edge_preserves_other_occurrences_and_use_chains() {
     );
     func.edit()
         .redirect_edge(EdgeRef { inst, index: 1 }, Block(2), &[Value(1)]);
-    let mut edges = Vec::new();
-    func.dfg()
-        .inst(inst)
-        .visit_successors(|edge| edges.push((edge.block, edge.args.to_vec())));
+    let edges: Vec<_> = func
+        .outgoing_edges(Block(0))
+        .map(|(_, edge)| (edge.block, edge.args.to_vec()))
+        .collect();
     assert_eq!(
         edges,
         [(Block(1), vec![Value(1)]), (Block(2), vec![Value(1)])]
@@ -120,33 +122,45 @@ fn validator_rejects_detached_targets_and_unknown_values_without_panicking() {
 
 #[test]
 fn edge_argument_replacement_preserves_other_edges() {
-    let mut dfg = veloc_mir::dfg::DataFlowGraph::new();
-    let inst = dfg.writer().br(
-        Value(0),
-        veloc_mir::Successor {
-            block: Block(1),
-            args: &[Value(1), Value(2)],
+    use veloc_mir::{FuncBody, Successor, SuccessorData};
+    let mut func = FuncBody::default();
+    let entry = func.entry_block();
+    let block = func.edit().create_block();
+    let inst = func.edit().append_inst(
+        entry,
+        |w| {
+            w.br(
+                Value(0),
+                Successor {
+                    block,
+                    args: &[Value(1), Value(2)],
+                },
+                Successor {
+                    block,
+                    args: &[Value(3)],
+                },
+            )
         },
-        veloc_mir::Successor {
-            block: Block(1),
-            args: &[Value(3)],
-        },
+        &[],
     );
-    let mut index = 0;
-    dfg.edit_successors(inst, |edge| {
-        if index == 0 {
-            edge.set_args(&[]);
+    let changed = func.edit().rewrite_edges(inst, |f, edge, old| {
+        assert_eq!(
+            f.dfg().operands(inst),
+            [Value(0), Value(1), Value(2), Value(3)]
+        );
+        let args: &[Value] = if edge.index == 0 {
+            &[]
         } else {
-            edge.set_args(&[Value(4), Value(5), Value(6)]);
-        }
-        index += 1;
+            &[Value(4), Value(5), Value(6)]
+        };
+        Some(SuccessorData::new(old.block, args))
     });
+    assert_eq!(changed, 2);
+    let dfg = func.dfg();
     let mut operands = Vec::new();
     dfg.inst(inst).visit_operands(|v| operands.push(v));
     assert_eq!(operands, [Value(0), Value(4), Value(5), Value(6)]);
-    let mut lengths = Vec::new();
-    dfg.inst(inst)
-        .visit_successors(|edge| lengths.push(edge.args.len()));
+    let lengths: Vec<_> = dfg.edges(inst).map(|(_, edge)| edge.args.len()).collect();
     assert_eq!(lengths, [0, 3]);
 }
 
@@ -171,7 +185,7 @@ fn fallible_visitors_preserve_order_and_stop_at_the_first_error() {
     ] {
         let view = dfg.inst(inst);
         let mut visited = Vec::new();
-        let result = view.try_visit_successors(|edge| {
+        let result = view.successors().try_for_each(|edge| {
             visited.push(edge.args[0]);
             Err("stop")
         });
@@ -179,11 +193,12 @@ fn fallible_visitors_preserve_order_and_stop_at_the_first_error() {
         assert_eq!(visited, [Value(1)]);
 
         visited.clear();
-        view.try_visit_successors::<()>(|edge| {
-            visited.push(edge.args[0]);
-            Ok(())
-        })
-        .unwrap();
+        view.successors()
+            .try_for_each(|edge| {
+                visited.push(edge.args[0]);
+                Ok::<(), ()>(())
+            })
+            .unwrap();
         assert_eq!(visited, [Value(1), Value(2)]);
 
         visited.clear();

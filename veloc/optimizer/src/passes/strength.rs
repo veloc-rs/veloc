@@ -2,8 +2,9 @@
 //! Width is unchanged: wrapping i32 induction never becomes an unbounded pointer
 //! increment. Extensions and pointer formation remain after the recurrence.
 use crate::{FunctionPass, OptConfig, PassOutcome, Profile};
+use smallvec::SmallVec;
 use veloc_analyzer::{AnalysisManager, graph::DominatorTree};
-use veloc_mir::{FuncBody, InstView, Opcode, Value, ValueDef, function::EdgeRef};
+use veloc_mir::{EdgeEdit, FuncBody, InstView, Opcode, Value, ValueDef};
 
 pub struct StrengthPass;
 impl FunctionPass for StrengthPass {
@@ -29,7 +30,7 @@ impl FunctionPass for StrengthPass {
                 continue;
             };
             let (a, b) = (*a, *b);
-            for (induction, factor) in [(a, b), (b, a)] {
+            'candidate: for (induction, factor) in [(a, b), (b, a)] {
                 let ValueDef::BlockParam(header) = f.dfg().value_def(induction) else {
                     continue;
                 };
@@ -44,19 +45,12 @@ impl FunctionPass for StrengthPass {
                 // induction update itself or a cheap constant offset.
                 if op == Opcode::IAdd
                     && (f.dfg().as_scalar_const(factor).is_some()
-                        || f.cfg().preds(header).iter().any(|&p| {
-                            let mut update = false;
-                            f.dfg().inst(f.terminator(p)).visit_successors(|e| {
-                                if e.block == header && e.args[position] == result {
-                                    update = true;
-                                }
-                            });
-                            update
-                        }))
+                        || f.incoming_edges(header)
+                            .any(|(_, e)| e.args[position] == result))
                 {
                     continue;
                 }
-                let preds = f.cfg().preds(header).to_vec();
+                let preds = f.cfg().preds(header);
                 let entries: Vec<_> = preds
                     .iter()
                     .copied()
@@ -69,82 +63,80 @@ impl FunctionPass for StrengthPass {
                     continue;
                 }
                 let mut edges = Vec::new();
-                let mut valid = true;
                 let mut backs = 0;
-                for pred in preds {
-                    let last = f.terminator(pred);
-                    let mut index = 0;
-                    f.dfg().inst(last).visit_successors(|edge| {
-                        if edge.block == header {
-                            let arg = edge.args[position];
-                            let step = if dom.dominates(header, pred) {
-                                backs += 1;
-                                let step =
-                                    f.dfg().value_inst(arg).and_then(|i| match f.dfg().inst(i) {
-                                        InstView::Binary {
-                                            opcode: Opcode::IAdd,
-                                            args: [a, b],
-                                            ..
-                                        } if *a == induction => Some(*b),
-                                        InstView::Binary {
-                                            opcode: Opcode::IAdd,
-                                            args: [a, b],
-                                            ..
-                                        } if *b == induction => Some(*a),
-                                        _ => None,
-                                    });
-                                if step.is_none_or(|v| !available(f, v, entry, &dom)) {
-                                    valid = false;
-                                }
-                                step
-                            } else {
-                                None
-                            };
-                            edges.push((
-                                EdgeRef { inst: last, index },
-                                arg,
-                                step,
-                                edge.args.to_vec(),
-                            ));
-                        }
-                        index += 1;
-                    });
+                for &pred in preds {
+                    let mut incoming = SmallVec::<[_; 2]>::new();
+                    for (reference, edge) in f
+                        .outgoing_edges(pred)
+                        .filter(|(_, edge)| edge.block == header)
+                    {
+                        let arg = edge.args[position];
+                        let step = if dom.dominates(header, pred) {
+                            backs += 1;
+                            let step =
+                                f.dfg().value_inst(arg).and_then(|i| match f.dfg().inst(i) {
+                                    InstView::Binary {
+                                        opcode: Opcode::IAdd,
+                                        args: [a, b],
+                                        ..
+                                    } if *a == induction => Some(*b),
+                                    InstView::Binary {
+                                        opcode: Opcode::IAdd,
+                                        args: [a, b],
+                                        ..
+                                    } if *b == induction => Some(*a),
+                                    _ => None,
+                                });
+                            if step.is_none_or(|v| !available(f, v, entry, &dom)) {
+                                continue 'candidate;
+                            }
+                            step
+                        } else {
+                            None
+                        };
+                        incoming.push((reference.index, arg, step, edge.into_owned()));
+                    }
+                    edges.push((f.terminator(pred), incoming));
                 }
-                if !valid || backs == 0 {
+                if backs == 0 {
                     continue;
                 }
                 let ty = f.dfg().value_type(induction);
                 let product = f.dfg().first_result(inst).unwrap();
                 let recurrence = f.edit().append_block_param(header, ty);
                 let anchor = f.terminator(entry);
-                for (edge, start, step, mut args) in edges {
-                    let next = if let Some(step) = step {
-                        let increment = if op == Opcode::IMul {
-                            let i = f.edit().insert_before(
-                                anchor,
-                                |w| w.binary(Opcode::IMul, [step, factor]),
+                for (term, incoming) in edges {
+                    let mut edits = SmallVec::<[_; 2]>::new();
+                    for (index, start, step, mut dest) in incoming {
+                        let next = if let Some(step) = step {
+                            let increment = if op == Opcode::IMul {
+                                let i = f.edit().insert_before(
+                                    anchor,
+                                    |w| w.binary(Opcode::IMul, [step, factor]),
+                                    &[ty],
+                                );
+                                f.dfg().first_result(i).unwrap()
+                            } else {
+                                step
+                            };
+                            let next = f.edit().insert_before(
+                                term,
+                                |w| w.binary(Opcode::IAdd, [recurrence, increment]),
                                 &[ty],
                             );
-                            f.dfg().first_result(i).unwrap()
+                            f.dfg().first_result(next).unwrap()
                         } else {
-                            step
+                            let initial = f.edit().insert_before(
+                                term,
+                                |w| w.binary(op, [start, factor]),
+                                &[ty],
+                            );
+                            f.dfg().first_result(initial).unwrap()
                         };
-                        let next = f.edit().insert_before(
-                            edge.inst,
-                            |w| w.binary(Opcode::IAdd, [recurrence, increment]),
-                            &[ty],
-                        );
-                        f.dfg().first_result(next).unwrap()
-                    } else {
-                        let initial = f.edit().insert_before(
-                            edge.inst,
-                            |w| w.binary(op, [start, factor]),
-                            &[ty],
-                        );
-                        f.dfg().first_result(initial).unwrap()
-                    };
-                    args.push(next);
-                    f.edit().redirect_edge(edge, header, &args);
+                        dest.args.push(next);
+                        edits.push(EdgeEdit { index, dest });
+                    }
+                    f.edit().apply_edge_edits(term, &edits);
                 }
                 f.edit().replace_all_uses(product, recurrence);
                 f.edit().erase_inst(inst);

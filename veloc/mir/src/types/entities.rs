@@ -64,22 +64,6 @@ impl SuccessorData {
             args: smallvec::SmallVec::from_slice(args),
         }
     }
-
-    pub fn set_args(&mut self, args: &[Value]) {
-        self.args.clear();
-        self.args.extend_from_slice(args);
-    }
-
-    /// Set a construction-time argument, filling incomplete earlier positions.
-    /// Explicit validation checks the completed edge's parameter contract.
-    pub(crate) fn set_arg(&mut self, index: usize, value: Value) {
-        if index >= self.args.len() {
-            let len = index.checked_add(1).expect("too many successor arguments");
-            self.args.resize(len, value);
-        } else {
-            self.args[index] = value;
-        }
-    }
 }
 
 /// A reference to a module identifier.

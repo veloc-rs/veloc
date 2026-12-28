@@ -213,10 +213,15 @@ fn rename(
         }
         if f.cfg().succs(block).iter().any(|&b| !params[b].is_empty()) {
             let term = f.terminator(block);
-            f.edit().edit_successors(term, |edge| {
-                for &(id, _) in &params[edge.block] {
-                    edge.args.push(current[id].unwrap());
+            f.edit().rewrite_edges(term, |_, _, edge| {
+                let added = &params[edge.block];
+                if added.is_empty() {
+                    return None;
                 }
+                let mut dest = edge.into_owned();
+                dest.args
+                    .extend(added.iter().map(|&(id, _)| current[id].unwrap()));
+                Some(dest)
             });
         }
         if let Some(dom) = dom {

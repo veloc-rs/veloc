@@ -82,21 +82,43 @@ impl<B: EntityRef> ControlFlowGraph<B> {
             return;
         }
         let mut old = core::mem::take(&mut self.edges[block].succs);
-        for &succ in &old {
-            if !successors.contains(&succ) {
-                self.edges[succ].preds.retain(|&pred| pred != block);
+        // Both MIR and machine code supply targets in block order. Merge the
+        // two lists so a wide jump table never needs a search per target.
+        if old.is_sorted_by_key(|b| b.index()) && successors.is_sorted_by_key(|b| b.index()) {
+            let mut previous = old.iter().copied().peekable();
+            for (i, &succ) in successors.iter().enumerate() {
+                if i > 0 && successors[i - 1] == succ {
+                    continue;
+                }
+                while let Some(removed) = previous.next_if(|b| b.index() < succ.index()) {
+                    self.edges[removed].preds.retain(|&pred| pred != block);
+                }
+                if previous.next_if_eq(&succ).is_none() {
+                    self.add_block(succ);
+                    self.edges[succ].preds.push(block);
+                }
             }
-        }
-        for &succ in successors {
-            self.add_block(succ);
-            if !old.contains(&succ) && !self.edges[succ].preds.contains(&block) {
-                self.edges[succ].preds.push(block);
+            for removed in previous {
+                self.edges[removed].preds.retain(|&pred| pred != block);
             }
-        }
-        old.clear();
-        for &succ in successors {
-            if !old.contains(&succ) {
-                old.push(succ);
+            old.clear();
+            old.extend_from_slice(successors);
+            old.dedup();
+        } else {
+            for &succ in &old {
+                if !successors.contains(&succ) {
+                    self.edges[succ].preds.retain(|&pred| pred != block);
+                }
+            }
+            old.clear();
+            for &succ in successors {
+                if !old.contains(&succ) {
+                    self.add_block(succ);
+                    if !self.edges[succ].preds.contains(&block) {
+                        self.edges[succ].preds.push(block);
+                    }
+                    old.push(succ);
+                }
             }
         }
         self.edges[block].succs = old;
@@ -117,12 +139,6 @@ impl<B: EntityRef> ControlFlowGraph<B> {
             *pred = from;
         }
         self.edges[from].succs = outgoing;
-    }
-
-    pub fn remove_isolated(&mut self, block: B) {
-        debug_assert!(self.preds(block).is_empty() && self.succs(block).is_empty());
-        self.edges[block] = Edges::default();
-        self.blocks.retain(|&b| b != block);
     }
 
     /// Drop dead blocks and return (live postorder, removed blocks).

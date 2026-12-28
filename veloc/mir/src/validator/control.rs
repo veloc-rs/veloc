@@ -212,7 +212,7 @@ impl Checker<'_> {
                 for &value in dfg.inst_results(inst) {
                     self.define(value, ValueDef::Inst(inst))?;
                 }
-                view.try_visit_successors(|edge| {
+                for edge in view.successors() {
                     if !self
                         .blocks
                         .get(edge.block.0 as usize)
@@ -234,8 +234,7 @@ impl Checker<'_> {
                         ));
                     }
                     self.structure.successors[block.0 as usize].push(edge.block);
-                    Ok(())
-                })?;
+                }
             }
             if !dfg.inst(last).is_terminator() {
                 return Err(ValidationError::NoTerminator(block).into());

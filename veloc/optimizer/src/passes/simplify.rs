@@ -6,7 +6,7 @@ use cranelift_entity::SecondaryMap;
 use smallvec::SmallVec;
 use std::collections::VecDeque;
 use veloc_analyzer::AnalysisManager;
-use veloc_mir::{Block, FuncBody, Inst, InstView, Int, Value, function::EdgeRef};
+use veloc_mir::{Block, FuncBody, Inst, InstView, Int, Value};
 
 pub struct SimplifyPass;
 
@@ -39,7 +39,7 @@ impl FunctionPass for SimplifyPass {
                     }
                 }
                 Item::Parameters(block) => {
-                    if work.incoming[block].is_empty() {
+                    if func.cfg().preds(block).is_empty() {
                         continue;
                     }
                     let params = func.dfg().block_params(block).to_vec();
@@ -49,13 +49,8 @@ impl FunctionPass for SimplifyPass {
                         }
                         let mut literal = None;
                         let mut agrees = true;
-                        for &edge in &work.incoming[block] {
-                            let argument = func
-                                .dfg()
-                                .inst(edge.inst)
-                                .successor(edge.index as usize)
-                                .unwrap()
-                                .args[index];
+                        for (_, dest) in func.incoming_edges(block) {
+                            let argument = dest.args[index];
                             // A loop carrying the same parameter preserves the
                             // constant supplied by its other incoming edges.
                             if argument == param {
@@ -145,7 +140,6 @@ struct Worklist {
     pending: VecDeque<Item>,
     instructions: SecondaryMap<Inst, bool>,
     blocks: SecondaryMap<Block, bool>,
-    incoming: SecondaryMap<Block, Vec<EdgeRef>>,
 }
 
 impl Worklist {
@@ -154,20 +148,13 @@ impl Worklist {
             pending: VecDeque::new(),
             instructions: SecondaryMap::new(),
             blocks: SecondaryMap::new(),
-            incoming: SecondaryMap::new(),
         };
         for block in func.layout().block_order() {
             work.block(block);
             for inst in func.layout().block_insts(block) {
-                let view = func.dfg().inst(inst);
-                if !view.is_terminator() {
+                if !func.dfg().opcode(inst).is_terminator() {
                     work.instruction(inst);
                 }
-                let mut index = 0;
-                view.visit_successors(|edge| {
-                    work.incoming[edge.block].push(EdgeRef { inst, index });
-                    index += 1;
-                });
             }
         }
         work
@@ -199,14 +186,13 @@ impl Worklist {
     fn users(&mut self, func: &FuncBody, value: Value) {
         for site in func.dfg().uses(value) {
             let inst = site.inst();
-            let view = func.dfg().inst(inst);
-            if view.is_terminator() {
+            if func.dfg().opcode(inst).is_terminator() {
                 // Only edge arguments affect destination parameters.
-                view.visit_successors(|edge| {
+                for (_, edge) in func.dfg().edges(inst) {
                     if edge.args.contains(&value) {
                         self.block(edge.block);
                     }
-                });
+                }
             } else {
                 self.instruction(inst);
             }

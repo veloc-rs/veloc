@@ -1,9 +1,10 @@
 // ----- storage/successors-follow-reference-contracts-not-type-names
 // run: opgen
-// check: crate::InstView::Next { next: edge0, .. }
-// check: f(*edge0)?;
-// check: crate::InstView::Routes { routes: edge0, .. }
-// check: for call in edge0.iter() { f(call)?; }
+// check: pub fn successors(&self) -> impl Iterator<Item = Successor<'a>>
+// check: Self::Next { next: _field0 }
+// check: groups[0].0 = Some(*_field0);
+// check: Self::Routes { routes: _field0 }
+// check: groups[0].1 = *_field0;
 type Destination = rust("crate::inst::Successor") {
     field = edge(Value);
 }

@@ -1438,20 +1438,30 @@ an instruction invalidates its previous positions. Borrowing prevents live
 views from crossing mutations; manually saved numeric positions have no identity
 guarantee and must be looked up again after structural replacement.
 
-`Function::dfg()` and `layout()` expose read-only storage. `Function::edit()`
+`FuncBody::dfg()` and `layout()` expose read-only storage. `FuncBody::edit()`
 updates instructions, result transfers, layout and affected CFG edges. Builder,
 parser, simplification and dead-code removal use this path. Standalone DFG
 editing maintains operand references but does not own block layout. Type
 contracts remain explicit validation, not implicit builder checks.
 
-Storage definitions also generate successor-occurrence editing. `EdgeRef`
-identifies an instruction and a successor position, not a source/destination
-pair. Editing callbacks receive owned `SuccessorData` to redirect or resize one
-edge without changing parallel edges. Writing it back updates operand references.
-CFG adjacency is derived from the final instruction and unchanged targets
-retain their predecessor relations. Sealing is SSA-builder-local state, not a
-property of finished blocks. Validation checks structure before type projections,
-then CFG consistency and entry-reachable dominance.
+Storage definitions generate successor metadata access and operand ranges.
+`InstView::successors()` iterates borrowed destinations. Use `.nth(i)` to
+select a position or `.try_for_each(...)` to stop on the first error.
+`DataFlowGraph::edges(inst)` and `FuncBody::outgoing_edges(block)` yield
+`(EdgeRef, Successor)` in instruction order, including parallel edges and the
+final default of a jump table. `incoming_edges(block)` groups occurrences by
+predecessor. The CFG stores each adjacent block once. An `EdgeRef` identifies
+an instruction and a position in its current successor order. Reacquire it
+after reordering or replacing the instruction.
+
+`FuncEditor::redirect_edge` replaces one occurrence from a borrowed argument
+slice. `rewrite_edges` examines the original borrowed edges and accepts
+an owned `SuccessorData` for each replacement. Returning `None` keeps the edge.
+Passes that prepare replacements separately use `apply_edge_edits` with
+strictly increasing indices from one instruction. These paths update operand
+uses in one batch and synchronize the CFG only when a target changes.
+Sealing belongs to the SSA builder. Validation checks structure before type
+projections, then CFG consistency and entry-reachable dominance.
 
 Simplification uses a deduplicated worklist of affected definitions and users
 instead of repeatedly scanning the whole function. Multi-result constant

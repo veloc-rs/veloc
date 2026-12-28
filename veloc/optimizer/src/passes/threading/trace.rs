@@ -1,8 +1,9 @@
 //! Thread an edge without cloning instructions. Facts never cross sibling edges.
 use crate::path_facts::PathFacts;
-use crate::rewrite::{self, EdgeTarget, Fold, Successors};
+use crate::rewrite::{self, Fold, Successors};
 use cranelift_entity::SecondaryMap;
-use veloc_mir::{Block, FuncBody, FuncDecls, Inst, InstView, Successor};
+use smallvec::SmallVec;
+use veloc_mir::{Block, EdgeEdit, FuncBody, FuncDecls, Inst, InstView, Successor};
 
 pub(super) fn run(f: &mut FuncBody, decls: &FuncDecls) -> u64 {
     let mut facts = PathFacts::default();
@@ -13,13 +14,15 @@ pub(super) fn run(f: &mut FuncBody, decls: &FuncDecls) -> u64 {
     while let Some(source) = next {
         next = f.layout().next_block(source);
         let last = f.terminator(source);
-        count += rewrite::redirect_edges(f, last, |f, edge, dest| {
+        let mut edits = SmallVec::<[EdgeEdit; 2]>::new();
+        let mut constants = SmallVec::<[_; 2]>::new();
+        'edges: for (edge, dest) in f.outgoing_edges(source) {
             if dest.block == source || f.cfg().succs(dest.block).is_empty() {
-                return None;
+                continue;
             }
             facts.restore(0);
             if !facts.assume_edge(f.dfg(), edge) {
-                return None;
+                continue;
             }
             stamp += 1;
             seen[source] = stamp;
@@ -27,7 +30,7 @@ pub(super) fn run(f: &mut FuncBody, decls: &FuncDecls) -> u64 {
             loop {
                 // Never peel a cycle, even if a prefix could be threaded.
                 if seen[current.block] == stamp {
-                    return None;
+                    continue 'edges;
                 }
                 seen[current.block] = stamp;
                 let checkpoint = facts.checkpoint();
@@ -38,17 +41,26 @@ pub(super) fn run(f: &mut FuncBody, decls: &FuncDecls) -> u64 {
                 current = successor;
             }
             if current.block == dest.block {
-                return None;
+                continue;
             }
-            let mut target = EdgeTarget::new(current);
-            for (i, arg) in target.dest.args.iter_mut().enumerate() {
+            let mut target = current.into_owned();
+            for (i, arg) in target.args.iter_mut().enumerate() {
                 *arg = facts.resolve(*arg);
                 if let Some(c) = facts.fact(f.dfg(), *arg).constant() {
-                    target.constants.push((i, c));
+                    constants.push((edits.len(), i, c));
                 }
             }
-            Some(target)
-        });
+            edits.push(EdgeEdit {
+                index: edge.index,
+                dest: target,
+            });
+        }
+        // Intern constants only for accepted paths, after releasing borrowed edges.
+        for (edit, arg, constant) in constants {
+            edits[edit].dest.args[arg] = f.edit().constant(constant.into());
+        }
+        count += edits.len() as u64;
+        f.edit().apply_edge_edits(last, &edits);
     }
     count
 }
@@ -89,7 +101,7 @@ fn step<'a>(
             let Successors::One(i) = rewrite::successors(term, |v| facts.fact(dfg, v)) else {
                 return None;
             };
-            term.successor(i)?
+            term.successors().nth(i)?
         }
     };
     // A skipped definition may only reach the chosen edge via a replacement.

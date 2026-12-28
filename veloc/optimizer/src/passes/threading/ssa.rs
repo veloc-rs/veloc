@@ -2,7 +2,7 @@
 //! Function inputs and literals remain globally available. Other values travel
 //! through block parameters, so each cloned block can be remapped independently.
 use hashbrown::HashMap;
-use veloc_mir::{Block, FuncBody, Value, function::EdgeRef};
+use veloc_mir::{Block, FuncBody, Value};
 
 pub(super) fn localize(f: &mut FuncBody) -> Vec<(Value, Value)> {
     let definitions: Vec<_> = f
@@ -61,19 +61,13 @@ pub(super) fn localize(f: &mut FuncBody) -> Vec<(Value, Value)> {
                     &mut transported,
                 );
                 let inst = f.terminator(pred);
-                let mut edges = Vec::new();
-                let mut index = 0;
-                f.dfg().inst(inst).visit_successors(|edge| {
-                    if edge.block == block {
-                        let mut args = edge.args.to_vec();
-                        args.push(argument);
-                        edges.push((EdgeRef { inst, index }, args));
-                    }
-                    index += 1;
+                f.edit().rewrite_edges(inst, |_, _, edge| {
+                    (edge.block == block).then(|| {
+                        let mut dest = edge.into_owned();
+                        dest.args.push(argument);
+                        dest
+                    })
                 });
-                for (edge, args) in edges {
-                    f.edit().redirect_edge(edge, block, &args);
-                }
             }
         }
     }

@@ -333,10 +333,17 @@ impl<'a> SsaBuilder<'a> {
         let Some(inst) = self.func().layout().last_inst(pred) else {
             return;
         };
-        self.edit().edit_successors(inst, |edge| {
-            if edge.block == target {
-                edge.set_arg(index, val);
-            }
+        self.edit().rewrite_edges(inst, |_, _, edge| {
+            (edge.block == target).then(|| {
+                let mut dest = edge.into_owned();
+                // Earlier phis can still be incomplete while sealing a block.
+                if index >= dest.args.len() {
+                    dest.args.resize(index + 1, val);
+                } else {
+                    dest.args[index] = val;
+                }
+                dest
+            })
         });
     }
 }

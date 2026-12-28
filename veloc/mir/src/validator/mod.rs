@@ -124,7 +124,8 @@ impl FunctionRef<'_> {
             return Err(self.constraint_error(inst, "lifetime marker requires a stack slot"));
         }
 
-        data.try_visit_successors(|call| self.validate_successor(call, opcode.mnemonic()))
+        data.successors()
+            .try_for_each(|call| self.validate_successor(call, opcode.mnemonic()))
     }
 
     #[cold]

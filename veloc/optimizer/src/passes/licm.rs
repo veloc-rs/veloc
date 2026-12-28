@@ -6,7 +6,7 @@ use veloc_analyzer::{
     AnalysisManager,
     graph::{DominatorTree, LoopInfo},
 };
-use veloc_mir::{Block, SuccessorData, ValueDef, function::EdgeRef};
+use veloc_mir::{Block, ValueDef};
 
 pub struct LicmPass;
 
@@ -60,29 +60,19 @@ impl FunctionPass for LicmPass {
                 continue;
             };
             if f.cfg().succs(preheader) != [header] {
-                let branch = f.terminator(preheader);
-                let mut incoming = Vec::new();
-                let mut index = 0;
-                f.dfg().inst(branch).visit_successors(|edge| {
-                    if edge.block == header {
-                        incoming.push((index, SuccessorData::new(header, edge.args)));
-                    }
-                    index += 1;
-                });
-                let [(index, edge)] = &incoming[..] else {
-                    continue;
+                let (reference, edge) = {
+                    let mut incoming = f
+                        .outgoing_edges(preheader)
+                        .filter(|(_, dest)| dest.block == header);
+                    let (Some((reference, dest)), None) = (incoming.next(), incoming.next()) else {
+                        continue;
+                    };
+                    (reference, dest.into_owned())
                 };
                 let new = f.edit().create_block();
                 f.edit().append_block(new);
                 f.edit().append_inst(new, |w| w.jump(edge.as_view()), &[]);
-                f.edit().redirect_edge(
-                    EdgeRef {
-                        inst: branch,
-                        index: *index,
-                    },
-                    new,
-                    &[],
-                );
+                f.edit().redirect_edge(reference, new, &[]);
                 preheader = new;
                 changed += 1;
             }

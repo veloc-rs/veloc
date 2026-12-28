@@ -12,22 +12,12 @@ fn incoming_edge(f: &FuncBody, block: Block) -> Option<EdgeRef> {
     let [pred] = f.cfg().preds(block) else {
         return None;
     };
-    let inst = f.terminator(*pred);
-    let InstView::Br {
-        then_dest,
-        else_dest,
-        ..
-    } = f.dfg().inst(inst)
-    else {
-        return None;
-    };
-    if then_dest.block == else_dest.block {
+    if !matches!(f.dfg().inst(f.terminator(*pred)), InstView::Br { .. }) {
         return None;
     }
-    Some(EdgeRef {
-        inst,
-        index: u32::from(else_dest.block == block),
-    })
+    let mut incoming = f.incoming_edges(block);
+    let (edge, _) = incoming.next()?;
+    incoming.next().is_none().then_some(edge)
 }
 
 impl FunctionPass for PredicatePass {

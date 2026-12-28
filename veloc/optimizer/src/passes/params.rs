@@ -19,12 +19,9 @@ impl Parameters {
         };
         for block in f.layout().block_order() {
             graph.params.extend_from_slice(f.dfg().block_params(block));
-            let terminator = f.terminator(block);
-            f.dfg().inst(terminator).visit_successors(|edge| {
-                for (&param, &arg) in f.dfg().block_params(edge.block).iter().zip(edge.args) {
-                    graph.incoming[param].push(arg);
-                }
-            });
+            for (param, arg) in f.dfg().edge_arguments(f.terminator(block)) {
+                graph.incoming[param].push(arg);
+            }
         }
         graph
     }

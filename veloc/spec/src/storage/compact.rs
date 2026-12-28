@@ -410,13 +410,14 @@ pub(super) fn generate(layouts: &[Layout], records: &[RecordDef]) -> String {
 
 /// Locate successor arguments without mutating the layout being traversed.
 fn edge_access(out: &mut String, layouts: &[Layout], records: &[RecordDef]) {
-    out.push_str("pub(crate) fn visit_edges(&self, operand_len: u32, mut visit: impl FnMut(InstEdge, core::ops::Range<u32>)) { match self {\n");
-    for layout in layouts.iter().filter(|layout| {
-        layout
-            .fields
-            .iter()
-            .any(|f| matches!(f.access(), Some(Access::Edge | Access::Edges)))
-    }) {
+    let groups = super::generate::max_edge_groups(layouts);
+    writeln!(out, "pub(crate) fn edge_ranges(&self, operand_len: u32) -> impl Iterator<Item = (InstEdge, core::ops::Range<u32>)> + '_ {{
+        let mut groups = [EdgeGroup::default(); {groups}];
+        match self {{").unwrap();
+    for layout in layouts
+        .iter()
+        .filter(|layout| layout.edge_fields().next().is_some())
+    {
         let hot = inline(layout, records);
         if hot {
             writeln!(out, "{} => {{", pattern(layout, records, true, "Self")).unwrap();
@@ -436,6 +437,7 @@ fn edge_access(out: &mut String, layouts: &[Layout], records: &[RecordDef]) {
             .unwrap();
         }
         out.push_str("let mut offset = 0u32;\n");
+        let mut group = 0;
         for (i, f) in layout.fields.iter().enumerate() {
             match f.access() {
                 Some(Access::Value) => out.push_str("offset += 1;\n"),
@@ -450,17 +452,19 @@ fn edge_access(out: &mut String, layouts: &[Layout], records: &[RecordDef]) {
                 }
                 Some(Access::Values) => writeln!(out, "offset += *_f{i};").unwrap(),
                 Some(Access::Edges) => {
-                    writeln!(out, "_f{i}.visit_edges(&mut offset, &mut visit);").unwrap();
+                    writeln!(out, "groups[{group}] = EdgeGroup::table(offset, _f{i}); offset += _f{i}.len as u32;").unwrap();
+                    group += 1;
                 }
                 Some(Access::Edge) => {
                     out.push_str("let start = offset;\n");
                     if hot && omitted(layout, records, i) {
                         writeln!(out, "let edge = InstEdge {{ block: *_f{i}, len: operand_len - offset }}; offset = operand_len;").unwrap();
-                        out.push_str("visit(edge, start..offset);\n");
+                        writeln!(out, "groups[{group}] = EdgeGroup::one(start, edge);").unwrap();
                     } else {
                         writeln!(out, "offset += _f{i}.len;").unwrap();
-                        writeln!(out, "visit(*_f{i}, start..offset);").unwrap();
+                        writeln!(out, "groups[{group}] = EdgeGroup::one(start, *_f{i});").unwrap();
                     }
+                    group += 1;
                 }
                 None => {
                     if let Some(record) = record(f, records) {
@@ -482,7 +486,7 @@ fn edge_access(out: &mut String, layouts: &[Layout], records: &[RecordDef]) {
         }
         out.push_str("debug_assert_eq!(offset, operand_len);\n},\n");
     }
-    out.push_str("_ => {} } }\n");
+    out.push_str("_ => {} } groups.into_iter().flatten() }\n");
 }
 
 /// Metadata setters deliberately do not expose mutable edges or argument ranges.
@@ -498,12 +502,10 @@ fn edge_setters(out: &mut String, layouts: &[Layout], records: &[RecordDef]) {
             );
         }
         writeln!(out, "#[allow(unused_variables, unused_mut)]\npub(crate) fn {method}(&mut self, mut index: usize, value: {ty}) {{ match self {{").unwrap();
-        for layout in layouts.iter().filter(|layout| {
-            layout
-                .fields
-                .iter()
-                .any(|f| matches!(f.access(), Some(Access::Edge | Access::Edges)))
-        }) {
+        for layout in layouts
+            .iter()
+            .filter(|layout| layout.edge_fields().next().is_some())
+        {
             let hot = inline(layout, records);
             if hot {
                 writeln!(out, "{} => {{", pattern(layout, records, true, "Self")).unwrap();

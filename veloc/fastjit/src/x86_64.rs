@@ -471,14 +471,13 @@ fn compile_function<'a>(
         memory_width(ty)?;
     }
 
-    let mut max_edge_args = 0;
-    for &block in &blocks {
-        for inst in body.layout().block_insts(block) {
-            dfg.inst(inst).visit_successors(|edge| {
-                max_edge_args = max_edge_args.max(edge.args.len());
-            });
-        }
-    }
+    let max_edge_args = blocks
+        .iter()
+        .flat_map(|&block| body.layout().block_insts(block))
+        .flat_map(|inst| dfg.inst(inst).successors())
+        .map(|edge| edge.args.len())
+        .max()
+        .unwrap_or(0);
     let first_temp = dfg.values().len();
     let mut objects = Vec::new();
     let mut local_bytes = first_temp

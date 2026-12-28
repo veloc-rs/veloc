@@ -6,10 +6,9 @@ mod trace;
 use super::BlockWorklist;
 use crate::{FunctionPass, OptConfig, PassOutcome, Profile, rewrite};
 use hashbrown::{HashMap, HashSet};
+use smallvec::SmallVec;
 use veloc_analyzer::AnalysisManager;
-use veloc_mir::{
-    Block, FuncBody, Inst, InstView, SuccessorData, Value, ValueDef, function::EdgeRef,
-};
+use veloc_mir::{Block, EdgeEdit, FuncBody, Inst, InstView, Value, ValueDef};
 
 pub struct ThreadingPass;
 
@@ -25,11 +24,9 @@ fn state_parameters(f: &FuncBody) -> HashSet<Value> {
         if let InstView::BrTable { index, .. } = view {
             selectors.push(index);
         }
-        view.visit_successors(|edge| {
-            for (&param, &arg) in f.dfg().block_params(edge.block).iter().zip(edge.args) {
-                inputs.entry(param).or_default().push(arg);
-            }
-        });
+        for (param, arg) in f.dfg().edge_arguments(inst) {
+            inputs.entry(param).or_default().push(arg);
+        }
     }
     let mut states = HashSet::new();
     for selector in selectors {
@@ -121,37 +118,49 @@ impl FunctionPass for ThreadingPass {
             if insts.len() > MAX_BLOCK_INSTS {
                 continue;
             }
-            let incoming = incoming(f, block);
-            for (edge, args) in incoming {
-                let constants: Vec<_> = params
-                    .iter()
-                    .copied()
-                    .zip(args.iter().copied())
-                    .filter(|(p, v)| states.contains(p) && f.dfg().as_scalar_const(*v).is_some())
+            // A clone can introduce a new predecessor of the same block.
+            for pred in f.cfg().preds(block).to_vec() {
+                let term = f.terminator(pred);
+                let candidates: SmallVec<[_; 2]> = f
+                    .outgoing_edges(pred)
+                    .filter(|(_, dest)| dest.block == block)
+                    .filter_map(|(edge, dest)| {
+                        let constants: Vec<_> = params
+                            .iter()
+                            .copied()
+                            .zip(dest.args.iter().copied())
+                            .filter(|(p, v)| {
+                                states.contains(p) && f.dfg().as_scalar_const(*v).is_some()
+                            })
+                            .collect();
+                        (!constants.is_empty())
+                            .then(|| (edge.index, dest.into_owned(), Version { block, constants }))
+                    })
                     .collect();
-                if constants.is_empty() {
-                    continue;
+                let mut edits = SmallVec::<[_; 2]>::new();
+                for (index, mut dest, key) in candidates {
+                    let clone = if let Some(&clone) = versions.get(&key) {
+                        clone
+                    } else {
+                        let cost = insts.len().max(1);
+                        if cost > remaining {
+                            continue;
+                        }
+                        remaining -= cost;
+                        let (clone, branches) = duplicate(f, &key, &params, &insts);
+                        versions.insert(key, clone);
+                        clones += 1;
+                        folded += branches;
+                        for &succ in f.cfg().succs(clone) {
+                            work.push(succ);
+                        }
+                        clone
+                    };
+                    dest.block = clone;
+                    edits.push(EdgeEdit { index, dest });
                 }
-                let key = Version { block, constants };
-                let clone = if let Some(&clone) = versions.get(&key) {
-                    clone
-                } else {
-                    let cost = insts.len().max(1);
-                    if cost > remaining {
-                        continue;
-                    }
-                    remaining -= cost;
-                    let (clone, branches) = duplicate(f, &key, &params, &insts);
-                    versions.insert(key, clone);
-                    clones += 1;
-                    folded += branches;
-                    for &succ in f.cfg().succs(clone) {
-                        work.push(succ);
-                    }
-                    clone
-                };
-                f.edit().redirect_edge(edge, clone, &args);
-                changed = true;
+                changed |= !edits.is_empty();
+                f.edit().apply_edge_edits(term, &edits);
             }
         }
         f.edit().remove_unreachable();
@@ -160,21 +169,6 @@ impl FunctionPass for ThreadingPass {
         profile.count("threading.growth_cost", (budget - remaining) as u64);
         PassOutcome::from(changed)
     }
-}
-
-fn incoming(f: &FuncBody, block: Block) -> Vec<(EdgeRef, Vec<Value>)> {
-    let mut incoming = Vec::new();
-    for &pred in f.cfg().preds(block) {
-        let inst = f.terminator(pred);
-        let mut index = 0;
-        f.dfg().inst(inst).visit_successors(|edge| {
-            if edge.block == block {
-                incoming.push((EdgeRef { inst, index }, edge.args.to_vec()));
-            }
-            index += 1;
-        });
-    }
-    incoming
 }
 
 fn duplicate(
@@ -230,17 +224,16 @@ fn duplicate(
                 .map_or(rewrite::Fact::Varying, rewrite::Fact::Constant)
         });
         if let rewrite::Successors::One(chosen) = chosen {
-            let edge = f
+            let mut dest = f
                 .dfg()
                 .inst(inst)
-                .successor(chosen)
-                .expect("selected successor");
-            let args: Vec<_> = edge
-                .args
-                .iter()
-                .map(|v| values.get(v).copied().unwrap_or(*v))
-                .collect();
-            let dest = SuccessorData::new(edge.block, &args);
+                .successors()
+                .nth(chosen)
+                .expect("selected successor")
+                .into_owned();
+            for arg in &mut dest.args {
+                *arg = values.get(arg).copied().unwrap_or(*arg);
+            }
             f.edit().append_inst(block, |w| w.jump(dest.as_view()), &[]);
             branches += 1;
         } else {

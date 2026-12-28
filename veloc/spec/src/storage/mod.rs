@@ -189,6 +189,13 @@ fn memory_flags(
 }
 
 impl Layout {
+    fn edge_fields(&self) -> impl Iterator<Item = (usize, &Field)> {
+        self.fields
+            .iter()
+            .enumerate()
+            .filter(|(_, field)| matches!(field.access(), Some(Access::Edge | Access::Edges)))
+    }
+
     fn logical_format(&self) -> Format {
         Format {
             name: self.name.clone(),

@@ -21,7 +21,7 @@ pub mod validator;
 pub use builder::{ModuleBuilder, SsaBuilder};
 pub use constant::{ConstData, Constant, Float, Int, ScalarConst, VectorConst};
 pub use error::{Error, Result};
-pub use function::{EdgeRef, FuncBody, FuncDecl, FuncDecls, FuncEffects, FunctionRef, InstCursor};
+pub use function::{EdgeEdit, EdgeRef, FuncBody, FuncDecl, FuncDecls, FuncEffects, FunctionRef, InstCursor};
 pub use inst::type_methods;
 pub use inst::{
     Arguments, FloatCC, Inst, InstFields, InstView, InstWriter, IntCC, MemFlags, MemoryEffect, Opcode, Region,

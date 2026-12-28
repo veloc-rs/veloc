@@ -1,13 +1,13 @@
 //! Functions, block layout and structural editing.
 
 use crate::dfg::DataFlowGraph;
-use crate::{Block, Inst, Linkage, SigId, Value};
+use crate::{Block, Inst, Linkage, SigId, Successor, Value};
 use alloc::string::String;
 
 mod edit;
 mod layout;
 pub type ControlFlowGraph = veloc_collections::graph::ControlFlowGraph<Block>;
-pub use edit::{EdgeRef, FuncEditor, InstCursor};
+pub use edit::{EdgeEdit, EdgeRef, FuncEditor, InstCursor};
 pub use layout::{InstOrder, Layout};
 
 /// Module declarations indexed by the function IDs used in its bodies.
@@ -110,14 +110,18 @@ impl FuncBody {
         self.layout.last_inst(block).expect("terminated block")
     }
 
-    /// Target of a non-self jump, if this block is its only predecessor.
-    pub fn merge_target(&self, block: Block) -> Option<Block> {
-        let last = self.layout.last_inst(block)?;
-        let crate::InstView::Jump { dest } = self.dfg.inst(last) else {
-            return None;
-        };
-        let next = dest.block;
-        (next != block && self.cfg.preds(next) == [block]).then_some(next)
+    /// Outgoing edges in terminator order, including repeated destinations.
+    pub fn outgoing_edges(&self, block: Block) -> impl Iterator<Item = (EdgeRef, Successor<'_>)> {
+        self.dfg.edges(self.terminator(block))
+    }
+
+    /// Incoming edges grouped by predecessor, in successor order within each group.
+    pub fn incoming_edges(&self, block: Block) -> impl Iterator<Item = (EdgeRef, Successor<'_>)> {
+        self.cfg
+            .preds(block)
+            .iter()
+            .flat_map(move |&pred| self.outgoing_edges(pred))
+            .filter(move |(_, dest)| dest.block == block)
     }
 
     /// Function entry. Valid MIR has no control-flow edges into this block;

@@ -101,19 +101,6 @@ impl InstWriter<'_> {
 include!(concat!(env!("OUT_DIR"), "/instructions.rs"));
 
 impl<'a> InstView<'a> {
-    /// Return a successor in visitation order, preserving duplicate targets.
-    /// Stops at the requested edge; returns None when the index is out of bounds.
-    pub fn successor(&self, mut index: usize) -> Option<Successor<'a>> {
-        self.try_visit_successors(|successor| {
-            if index == 0 {
-                return Err(successor);
-            }
-            index -= 1;
-            Ok(())
-        })
-        .err()
-    }
-
     pub fn is_terminator(&self) -> bool {
         self.opcode().is_terminator()
     }
@@ -217,19 +204,52 @@ pub struct InstEdges {
     len: usize,
 }
 
-impl InstEdges {
-    pub fn visit_edges(
-        &self,
-        offset: &mut u32,
-        visit: &mut impl FnMut(InstEdge, core::ops::Range<u32>),
-    ) {
-        for &edge in &self.entries {
-            let start = *offset;
-            *offset += edge.len;
-            visit(edge, start..*offset);
+/// One fixed successor or one borrowed table in the generated operand layout.
+/// Even a large table needs just one cursor.
+#[derive(Clone, Copy, Default)]
+struct EdgeGroup<'a> {
+    offset: u32,
+    single: Option<InstEdge>,
+    table: &'a [InstEdge],
+}
+
+impl<'a> EdgeGroup<'a> {
+    fn one(offset: u32, edge: InstEdge) -> Self {
+        Self {
+            offset,
+            single: Some(edge),
+            table: &[],
         }
     }
 
+    fn table(offset: u32, table: &'a InstEdges) -> Self {
+        Self {
+            offset,
+            single: None,
+            table: &table.entries,
+        }
+    }
+}
+
+impl Iterator for EdgeGroup<'_> {
+    type Item = (InstEdge, core::ops::Range<u32>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let edge = match self.single.take() {
+            Some(edge) => edge,
+            None => {
+                let (&edge, rest) = self.table.split_first()?;
+                self.table = rest;
+                edge
+            }
+        };
+        let start = self.offset;
+        self.offset += edge.len;
+        Some((edge, start..self.offset))
+    }
+}
+
+impl InstEdges {
     pub(crate) fn edge_count(&self) -> usize {
         self.entries.len()
     }
@@ -264,6 +284,12 @@ impl InstEdges {
 pub struct Successor<'a> {
     pub block: Block,
     pub args: &'a [Value],
+}
+
+impl Successor<'_> {
+    pub fn into_owned(self) -> SuccessorData {
+        SuccessorData::new(self.block, self.args)
+    }
 }
 
 impl SuccessorData {
@@ -375,10 +401,10 @@ mod tests {
         assert_eq!(table.iter().nth(1).unwrap().args, &[Value(2), Value(3)]);
         let view = dfg.inst(inst);
         for (index, successor) in table.iter().enumerate() {
-            assert_eq!(view.successor(index), Some(successor));
+            assert_eq!(view.successors().nth(index), Some(successor));
         }
-        assert_eq!(view.successor(4), None);
-        assert_eq!(view.successor(usize::MAX), None);
+        assert_eq!(view.successors().nth(4), None);
+        assert_eq!(view.successors().nth(usize::MAX), None);
         let (default, cases) = table.split_last().unwrap();
         assert_eq!(default.block, Block(3));
         assert_eq!(cases.len(), 3);
@@ -393,9 +419,9 @@ mod tests {
         let mut dfg = DataFlowGraph::new();
         let edge = SuccessorData::new(Block(1), &[Value(0)]);
         let jump = dfg.create_inst(|writer| writer.jump(edge.as_view()));
-        assert_eq!(dfg.inst(jump).successor(0), Some(edge.as_view()));
-        assert_eq!(dfg.inst(jump).successor(1), None);
+        assert_eq!(dfg.inst(jump).successors().next(), Some(edge.as_view()));
+        assert_eq!(dfg.inst(jump).successors().nth(1), None);
         let nop = dfg.create_inst(|writer| writer.nop());
-        assert_eq!(dfg.inst(nop).successor(0), None);
+        assert_eq!(dfg.inst(nop).successors().next(), None);
     }
 }

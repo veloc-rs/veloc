@@ -74,44 +74,65 @@ impl Operands {
         self.link(id);
     }
 
-    /// Replace a contiguous group without an intermediate operand buffer.
-    pub fn replace(
+    /// Replace disjoint groups in original order. All offsets refer to the
+    /// old range, including consecutive empty groups at the same offset.
+    pub fn replace_groups(
         &mut self,
         owner: Inst,
         range: OperandRange,
-        group: Range<u32>,
-        values: &[Value],
+        groups: &[(Range<u32>, &[Value])],
     ) -> OperandRange {
-        assert!(group.start <= group.end && group.end <= range.len);
-        let removed = (group.end - group.start) as usize;
-        if values.len() <= removed {
-            for (index, &value) in values.iter().enumerate() {
-                self.set(
-                    Operand::from_u32(range.start + group.start + index as u32),
-                    value,
-                );
+        let mut len = range.len as usize;
+        let mut grows = false;
+        for (group, values) in groups {
+            let old = group.len();
+            grows |= values.len() > old;
+            len = (len - old)
+                .checked_add(values.len())
+                .expect("too many operands");
+        }
+        if !grows {
+            for (group, values) in groups {
+                for (i, &value) in values.iter().enumerate() {
+                    self.set(
+                        Operand::from_u32(range.start + group.start + i as u32),
+                        value,
+                    );
+                }
             }
-            if values.len() == removed {
+            if len == range.len as usize {
                 return range;
             }
-            return self.retain_groups(range, |groups| {
-                groups.retain_range(group.start + values.len() as u32..group.end, |_| false);
+            return self.retain_groups(range, |compact| {
+                for (group, values) in groups {
+                    compact.retain_range(group.start + values.len() as u32..group.end, |_| false);
+                }
             });
         }
-        let len = (range.len as usize - removed)
-            .checked_add(values.len())
-            .expect("too many operands");
+
+        // Growth may overwrite an unread group. Stream the old gaps and new
+        // arguments into one fresh allocation before releasing the old uses.
         let result = self.reserve(owner, len);
-        for index in 0..len {
-            let value = if index < group.start as usize {
-                self.values[range.start as usize + index]
-            } else if index < group.start as usize + values.len() {
-                values[index - group.start as usize]
-            } else {
-                self.values[range.start as usize + index - values.len() + removed]
-            };
-            self.initialize(owner, result.start + index as u32, value);
+        let mut read = 0;
+        let mut write = result.start;
+        for (group, values) in groups {
+            for i in read..group.start {
+                let value = self.values[(range.start + i) as usize];
+                self.initialize(owner, write, value);
+                write += 1;
+            }
+            for &value in *values {
+                self.initialize(owner, write, value);
+                write += 1;
+            }
+            read = group.end;
         }
+        for i in read..range.len {
+            let value = self.values[(range.start + i) as usize];
+            self.initialize(owner, write, value);
+            write += 1;
+        }
+        debug_assert_eq!(write, result.start + result.len);
         self.release(range);
         result
     }

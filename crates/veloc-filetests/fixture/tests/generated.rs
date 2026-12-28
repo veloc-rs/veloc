@@ -5,8 +5,8 @@ extern crate veloc_test_mir as veloc_mir;
 
 use veloc_mir::constant::ScalarConst;
 use veloc_mir::{
-    Arguments, CallConv, InstView, IntCC, Linkage, ModuleBuilder, Opcode, SuccessorData, Type,
-    Value,
+    Arguments, CallConv, FuncBody, InstView, IntCC, Linkage, ModuleBuilder, Opcode, SuccessorData,
+    Type, Value,
 };
 
 #[allow(dead_code)]
@@ -41,17 +41,15 @@ fn definition_owned_records_flatten_operands_in_field_order() {
     use veloc_mir::inst::TestOperands;
     let mut dfg = DataFlowGraph::new();
     for optional in [None, Some(Value(1))] {
-        let inst = dfg.create_inst(|writer: veloc_mir::InstWriter<'_>| {
-            writer.grouped(
-                Value(0),
-                TestOperands {
-                    token: Value(1),
-                    optional,
-                    tag: 17,
-                },
-                Value(2),
-            )
-        });
+        let inst = dfg.writer().grouped(
+            Value(0),
+            TestOperands {
+                token: Value(1),
+                optional,
+                tag: 17,
+            },
+            Value(2),
+        );
         let expected = if optional.is_some() {
             vec![Value(0), Value(1), Value(1), Value(2)]
         } else {
@@ -95,15 +93,18 @@ fn definition_owned_records_flatten_operands_in_field_order() {
 
 #[test]
 fn variadic_ranges_grow_recycle_and_remain_independent_after_clone() {
-    use veloc_mir::dfg::DataFlowGraph;
-    let mut dfg = DataFlowGraph::new();
-    let left = dfg.create_inst(|writer: veloc_mir::InstWriter<'_>| writer.nop());
-    let right = dfg.create_inst(|writer: veloc_mir::InstWriter<'_>| {
-        writer.binary(Opcode::IAdd, [Value(7), Value(7)])
-    });
+    let mut body = FuncBody::new(&[Type::I32; 9]);
+    let entry = body.entry_block();
+    let right = body.edit().append_inst(
+        entry,
+        |w| w.binary(Opcode::IAdd, [Value(7), Value(7)]),
+        &[Type::I32],
+    );
+    let left = body.edit().append_inst(entry, |w| w.ret(&[]), &[]);
     for size in [0, 1, 2, 3, 4, 5, 17, 65, 3, 0, 65, 17, 5, 1] {
         let args: Arguments = (0..size).map(|i| Value(i % 7)).collect();
-        dfg.replace_inst(left, |writer: veloc_mir::InstWriter<'_>| writer.ret(&args));
+        body.edit().replace_inst(left, |w| w.ret(&args));
+        let dfg = body.dfg();
         assert_eq!(dfg.operands(left), args.as_slice());
         assert_eq!(dfg.operands(right), &[Value(7), Value(7)]);
         let InstView::Return { values } = dfg.inst(left) else {
@@ -111,10 +112,10 @@ fn variadic_ranges_grow_recycle_and_remain_independent_after_clone() {
         };
         assert_eq!(values.as_ptr(), dfg.operands(left).as_ptr());
     }
-    let mut copy = dfg.clone();
-    copy.replace_all_uses(Value(7), Value(8));
-    assert_eq!(dfg.operands(right), &[Value(7), Value(7)]);
-    assert_eq!(copy.operands(right), &[Value(8), Value(8)]);
+    let mut copy = body.clone();
+    copy.edit().replace_all_uses(Value(7), Value(8));
+    assert_eq!(body.dfg().operands(right), &[Value(7), Value(7)]);
+    assert_eq!(copy.dfg().operands(right), &[Value(8), Value(8)]);
 }
 
 #[test]
@@ -179,9 +180,17 @@ fn function_edits_keep_layout_and_successor_edges_in_sync() {
         [replacement]
     );
 
-    // Temporary edits may invalidate terminator placement; CFG still follows
-    // the actual tail, and explicit validation runs once the edit is complete.
-    let tail = func.edit().insert_after(replacement, |w| w.nop(), &[]);
+    // Appending after a terminator is rejected. Moving an existing instruction
+    // can temporarily change the tail, and the CFG must track both edits.
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            func.edit().insert_after(replacement, |w| w.nop(), &[]);
+        }))
+        .is_err()
+    );
+    assert_eq!(func.cfg().succs(entry), [new]);
+    let tail = func.edit().insert_before(replacement, |w| w.nop(), &[]);
+    func.edit().move_to_end(tail, entry);
     assert!(func.cfg().succs(entry).is_empty());
     func.edit().erase_inst(tail);
     assert_eq!(func.cfg().succs(entry), [new]);
@@ -213,11 +222,14 @@ fn function_edits_keep_layout_and_successor_edges_in_sync() {
 
 #[test]
 fn borrowed_uses_distinguish_operands_and_edits_update_the_single_storage() {
-    use veloc_mir::dfg::DataFlowGraph;
-    let mut dfg = DataFlowGraph::new();
-    let inst = dfg.create_inst(|writer: veloc_mir::InstWriter<'_>| {
-        writer.binary(Opcode::IAdd, [Value(0), Value(0)])
-    });
+    let mut body = FuncBody::new(&[Type::I32; 4]);
+    let entry = body.entry_block();
+    let inst = body.edit().append_inst(
+        entry,
+        |w| w.binary(Opcode::IAdd, [Value(0), Value(0)]),
+        &[Type::I32],
+    );
+    let dfg = body.dfg();
     assert_eq!(dfg.uses(Value(0)).count(), 2);
     assert!(!dfg.has_one_use(Value(0)));
     let mut positions = dfg
@@ -226,23 +238,24 @@ fn borrowed_uses_distinguish_operands_and_edits_update_the_single_storage() {
         .collect::<Vec<_>>();
     positions.sort_unstable_by_key(|site| site.1);
     assert_eq!(positions, [(inst, 0, Value(0)), (inst, 1, Value(0))]);
-    dfg.set_operand(inst, 0, Value(1));
+    body.edit().set_operand(inst, 0, Value(1));
+    let dfg = body.dfg();
     assert_eq!(dfg.operands(inst), &[Value(1), Value(0)]);
     assert!(dfg.has_one_use(Value(0)));
-    dfg.replace_all_uses(Value(0), Value(1));
-    dfg.replace_all_uses(Value(1), Value(1));
+    body.edit().replace_all_uses(Value(0), Value(1));
+    body.edit().replace_all_uses(Value(1), Value(1));
+    let dfg = body.dfg();
     assert!(dfg.use_empty(Value(0)));
     assert_eq!(dfg.uses(Value(1)).count(), 2);
     let before = dfg.clone();
-    dfg.replace_inst(inst, |writer: veloc_mir::InstWriter<'_>| {
-        writer.unary(Opcode::INeg, Value(2))
-    });
+    body.edit()
+        .replace_inst(inst, |writer| writer.unary(Opcode::INeg, Value(2)));
     let invalid = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        dfg.set_operand(inst, 1, Value(3))
+        body.edit().set_operand(inst, 1, Value(3))
     }));
     assert!(invalid.is_err());
     assert_eq!(before.uses(Value(1)).count(), 2);
-    assert!(dfg.use_empty(Value(1)));
+    assert!(body.dfg().use_empty(Value(1)));
 }
 
 #[test]
@@ -256,8 +269,8 @@ fn unified_slots_distinguish_repeated_successors_and_vector_operands() {
     let data = |writer: veloc_mir::InstWriter<'_>| {
         writer.br_table(Value(0), table.iter().map(SuccessorData::as_view))
     };
-    let first = dfg.create_inst(data.clone());
-    let other = dfg.create_inst(data);
+    let first = data(dfg.writer());
+    let other = data(dfg.writer());
     dfg.set_operand(first, 1, Value(1));
     assert_eq!(dfg.operands(first)[2], Value(0));
     assert_eq!(dfg.operands(other)[1], Value(0));
@@ -269,8 +282,8 @@ fn unified_slots_distinguish_repeated_successors_and_vector_operands() {
     let args = Arguments::from_slice(&[Value(0), Value(0)]);
     let data =
         |writer: veloc_mir::InstWriter<'_>| writer.vector_op_with_ext(Opcode::IAdd, &args, ext);
-    let first = dfg.create_inst(data.clone());
-    let other = dfg.create_inst(data);
+    let first = data(dfg.writer());
+    let other = data(dfg.writer());
     dfg.set_operand(first, 2, Value(2));
     assert_eq!(dfg.operands(first)[3], Value(0));
     assert_eq!(dfg.operands(other)[2], Value(0));
@@ -280,19 +293,21 @@ fn unified_slots_distinguish_repeated_successors_and_vector_operands() {
 
 #[test]
 fn closed_dead_cycles_are_erased_together() {
-    use veloc_mir::dfg::DataFlowGraph;
-    let mut dfg = DataFlowGraph::new();
-    let a = dfg.create_inst_with_results(
-        |writer: veloc_mir::InstWriter<'_>| writer.unary(Opcode::INeg, Value(1)),
-        &[Type::I32],
+    let mut body = FuncBody::default();
+    let entry = body.entry_block();
+    let a = body
+        .edit()
+        .append_inst(entry, |w| w.unary(Opcode::INeg, Value(1)), &[Type::I32]);
+    let b = body
+        .edit()
+        .append_inst(entry, |w| w.unary(Opcode::INeg, Value(0)), &[Type::I32]);
+    #[cfg(debug_assertions)]
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body.edit().erase_inst(a)))
+            .is_err()
     );
-    let b = dfg.create_inst_with_results(
-        |writer: veloc_mir::InstWriter<'_>| writer.unary(Opcode::INeg, Value(0)),
-        &[Type::I32],
-    );
-    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dfg.remove_inst(a))).is_err());
-    dfg.remove_insts(&[a, b]);
-    assert!(dfg.use_empty(Value(0)) && dfg.use_empty(Value(1)));
+    body.edit().erase_insts([a, b]);
+    assert!(body.dfg().use_empty(Value(0)) && body.dfg().use_empty(Value(1)));
 }
 
 #[test]
@@ -699,8 +714,8 @@ fn generated_evaluators_execute_compositions_properties_and_traps() {
         ),
     ] {
         assert_eq!(
-            evaluator::evaluate(&fields, &args, &results),
-            expected,
+            evaluator::evaluate(&fields, &args, &results).as_deref(),
+            expected.as_deref(),
             "{opcode:?}"
         );
     }
@@ -740,7 +755,7 @@ fn generated_evaluators_execute_compositions_properties_and_traps() {
                         &[ScalarConst::from(lhs), ScalarConst::from(rhs)],
                         &[Type::BOOL]
                     ),
-                    Some(vec![ScalarConst::from(expected)])
+                    Some(vec![ScalarConst::from(expected)].into())
                 );
                 assert_eq!(
                     function
@@ -785,37 +800,48 @@ fn generated_evaluators_execute_compositions_properties_and_traps() {
 
 #[test]
 fn pooled_copies_edit_repeated_successors_independently() {
-    use veloc_mir::dfg::DataFlowGraph;
-    use veloc_mir::{Block, Successor};
-    let target = Block(1);
-    let mut dfg = DataFlowGraph::new();
-    let inst = dfg.create_inst(|writer: veloc_mir::InstWriter<'_>| {
-        writer.routed_table(
-            Value(0),
-            [
-                Successor {
-                    block: target,
-                    args: &[Value(1)],
-                },
-                Successor {
-                    block: Block(2),
-                    args: &[Value(2), Value(3)],
-                },
-                Successor {
-                    block: target,
-                    args: &[],
-                },
-            ],
-        )
+    use veloc_mir::Successor;
+    let mut body = FuncBody::new(&[Type::I32; 6]);
+    let entry = body.entry_block();
+    let target = body.edit().create_block();
+    let other = body.edit().create_block();
+    let inst = body.edit().append_inst(
+        entry,
+        |writer| {
+            writer.routed_table(
+                Value(0),
+                [
+                    Successor {
+                        block: target,
+                        args: &[Value(1)],
+                    },
+                    Successor {
+                        block: other,
+                        args: &[Value(2), Value(3)],
+                    },
+                    Successor {
+                        block: target,
+                        args: &[],
+                    },
+                ],
+            )
+        },
+        &[],
+    );
+    let original = body.dfg().operands(inst).to_vec();
+    let untouched = body
+        .edit()
+        .insert_before(inst, |writer| writer.copy(inst), &[]);
+    let changed = body.edit().rewrite_edges(inst, |_, _, edge| {
+        (edge.block == target).then(|| {
+            let mut dest = edge.into_owned();
+            dest.args.resize(3, Value(4));
+            dest
+        })
     });
-    let original = dfg.operands(inst).to_vec();
-    let untouched = dfg.create_inst(|writer| writer.copy(inst));
-    dfg.edit_successors(inst, |edge| {
-        if edge.block() == target {
-            edge.set_arg(2, Value(4));
-        }
-    });
-    dfg.set_operand(inst, 0, Value(5));
+    assert_eq!(changed, 2);
+    body.edit().set_operand(inst, 0, Value(5));
+    let dfg = body.dfg();
     assert_eq!(dfg.operands(untouched), original);
     assert_eq!(
         dfg.operands(inst),
@@ -842,7 +868,7 @@ fn pooled_copies_edit_repeated_successors_independently() {
     let calls: Vec<_> = table.iter().collect();
     assert_eq!(
         calls.iter().map(|c| c.block).collect::<Vec<_>>(),
-        [target, Block(2), target]
+        [target, other, target]
     );
     assert_eq!(calls[0].args, &[Value(1), Value(4), Value(4)]);
     assert_eq!(calls[1].args, &[Value(2), Value(3)]);
@@ -861,17 +887,19 @@ fn pooled_copies_edit_repeated_successors_independently() {
             Value(4),
         ]
     );
-    dfg.remove_inst(untouched);
+    body.edit().erase_inst(untouched);
+    let dfg = body.dfg();
     assert!(dfg.use_empty(Value(0)));
     assert_eq!(dfg.uses(Value(4)).count(), 5);
 }
 
 #[test]
 fn successor_growth_preserves_record_inputs_and_following_fields() {
-    use veloc_mir::dfg::DataFlowGraph;
+    use veloc_mir::Successor;
     use veloc_mir::inst::{TestOperands, VectorExtData};
-    use veloc_mir::{Block, Successor};
-    let mut dfg = DataFlowGraph::new();
+    let mut body = FuncBody::new(&[Type::I32; 6]);
+    let entry = body.entry_block();
+    let block = body.edit().create_block();
     for optional in [None, Some(Value(1))] {
         let build = |writer: veloc_mir::InstWriter<'_>| {
             writer.routed(
@@ -882,7 +910,7 @@ fn successor_growth_preserves_record_inputs_and_following_fields() {
                     tag: 19,
                 },
                 Successor {
-                    block: Block(1),
+                    block,
                     args: &[Value(2)],
                 },
                 VectorExtData {
@@ -891,8 +919,13 @@ fn successor_growth_preserves_record_inputs_and_following_fields() {
                 },
             )
         };
-        let inst = dfg.create_inst(build);
-        dfg.edit_successors(inst, |edge| edge.set_arg(3, Value(4)));
+        let inst = body.edit().append_inst(entry, build, &[]);
+        body.edit().rewrite_edges(inst, |_, _, edge| {
+            let mut dest = edge.into_owned();
+            dest.args.resize(4, Value(4));
+            Some(dest)
+        });
+        let dfg = body.dfg();
         let InstView::Routed {
             group,
             dest,
@@ -911,8 +944,8 @@ fn successor_growth_preserves_record_inputs_and_following_fields() {
         assert_eq!(operands, Value(3));
         assert_eq!((tail.mask, tail.evl), (Value(5), optional));
         let expected = dfg.operands(inst).to_vec();
-        let copy = dfg.writer().copy(inst);
-        assert_eq!(dfg.operands(copy), expected);
+        let copy = body.edit().insert_before(inst, |w| w.copy(inst), &[]);
+        assert_eq!(body.dfg().operands(copy), expected);
     }
 }
 
@@ -923,10 +956,8 @@ fn a_record_can_be_both_instruction_storage_and_plain_data() {
 
     let mut dfg = DataFlowGraph::new();
     let payload = LiteralPayload { bits: 42 };
-    let direct =
-        dfg.create_inst(|writer: veloc_mir::InstWriter<'_>| writer.literal_payload(payload.bits));
-    let nested =
-        dfg.create_inst(|writer: veloc_mir::InstWriter<'_>| writer.wrapped_payload(payload));
+    let direct = dfg.writer().literal_payload(payload.bits);
+    let nested = dfg.writer().wrapped_payload(payload);
     assert_eq!(dfg.inst(direct).opcode(), Opcode::Payload);
     assert_eq!(dfg.inst(nested).opcode(), Opcode::Wrapped);
     assert!(matches!(dfg.inst(nested),
@@ -1012,9 +1043,8 @@ fn type_constraints_drive_validation_and_generated_evaluation() {
         );
     }
     // Construction remains independent of type/DFG validation.
-    let draft = |writer: veloc_mir::InstWriter<'_>| writer.unary(Opcode::DoubleWidth, Value(999));
     let mut dfg = veloc_mir::dfg::DataFlowGraph::new();
-    let inst = dfg.create_inst(draft);
+    let inst = dfg.writer().unary(Opcode::DoubleWidth, Value(999));
     assert_eq!(dfg.inst(inst).opcode(), Opcode::DoubleWidth);
     assert_eq!(
         evaluator::evaluate(
@@ -1022,7 +1052,7 @@ fn type_constraints_drive_validation_and_generated_evaluation() {
             &[ScalarConst::from(-1i8)],
             &[Type::I16]
         ),
-        Some(vec![ScalarConst::from(-1i16)])
+        Some(vec![ScalarConst::from(-1i16)].into())
     );
     assert_eq!(
         evaluator::evaluate(
@@ -1064,8 +1094,8 @@ fn type_constraints_drive_validation_and_generated_evaluation() {
     assert!(
         evaluator::evaluate(
             &veloc_mir::InstFields::from_opcode(Opcode::FourLane).unwrap(),
-            &[],
-            &[]
+            &[ScalarConst::from(1i32)],
+            &[Type::I32]
         )
         .is_none()
     );

@@ -1,6 +1,6 @@
 //! Structural editing. Type contracts and dominance remain explicit validation.
 use super::FuncBody;
-use crate::{Block, Inst, InstWriter, SuccessorData, Type, Value};
+use crate::{Block, Inst, InstWriter, Successor, SuccessorData, Type, Value};
 use alloc::vec::Vec;
 use core::borrow::Borrow;
 use smallvec::SmallVec;
@@ -11,6 +11,13 @@ use smallvec::SmallVec;
 pub struct EdgeRef {
     pub inst: Inst,
     pub index: u32,
+}
+
+/// Replacement for one successor of the instruction being edited.
+#[derive(Debug, Clone)]
+pub struct EdgeEdit {
+    pub index: u32,
+    pub dest: SuccessorData,
 }
 
 pub struct FuncEditor<'a> {
@@ -113,42 +120,33 @@ impl<'a> FuncEditor<'a> {
         (true, order)
     }
 
-    /// Join a jump and its sole-predecessor successor, substituting parameters.
-    pub fn merge_successor(&mut self, block: Block) -> bool {
-        let Some(next) = self.body.merge_target(block) else {
-            return false;
-        };
-        self.absorb_successor(block, next);
-        self.body.layout.remove_block(next);
-        self.body.cfg.remove_isolated(next);
-        true
-    }
-
     /// Move a maximal linear chain into its head. Absorbed blocks remain
     /// empty and isolated until the caller runs `remove_unreachable`.
     pub fn absorb_jump_chain(&mut self, head: Block) -> usize {
         let mut merged = 0;
-        while let Some(next) = self.body.merge_target(head) {
-            self.absorb_successor(head, next);
+        while let Some(last) = self.body.layout.last_inst(head) {
+            let crate::InstView::Jump { dest } = self.body.dfg.inst(last) else {
+                break;
+            };
+            let next = dest.block;
+            if next == head || self.body.cfg.preds(next) != [head] {
+                break;
+            }
+            let args = SmallVec::<[Value; 4]>::from_slice(dest.args);
+            let params = core::mem::take(&mut self.body.dfg.blocks[next].params);
+            for (param, arg) in params.into_iter().zip(args) {
+                self.replace_all_uses(param, arg);
+            }
+            self.body.dfg.remove_insts([last]);
+            self.body.layout.detach_inst(last);
+            while let Some(inst) = self.body.layout.first_inst(next) {
+                self.body.layout.detach_inst(inst);
+                self.body.layout.append_inst(head, inst);
+            }
+            self.body.cfg.absorb_successor(head, next);
             merged += 1;
         }
         merged
-    }
-
-    fn absorb_successor(&mut self, block: Block, next: Block) {
-        let last = self.body.terminator(block);
-        let args = SmallVec::<[Value; 4]>::from_slice(self.body.dfg.operands(last));
-        let params = core::mem::take(&mut self.body.dfg.blocks[next].params);
-        for (param, arg) in params.into_iter().zip(args) {
-            self.replace_all_uses(param, arg);
-        }
-        self.body.dfg.remove_insts([last]);
-        self.body.layout.detach_inst(last);
-        while let Some(inst) = self.body.layout.first_inst(next) {
-            self.body.layout.detach_inst(inst);
-            self.body.layout.append_inst(block, inst);
-        }
-        self.body.cfg.absorb_successor(block, next);
     }
 
     /// Construction primitive: incoming arguments may be filled later.
@@ -165,30 +163,34 @@ impl<'a> FuncEditor<'a> {
         mut incoming: impl FnMut(EdgeRef) -> Value,
     ) -> Value {
         let arity = self.body.dfg.block_params(block).len();
+        // Check all incoming values before altering the parameter list or any edge.
         let mut edits = Vec::new();
+        let mut batches = Vec::new();
         for &pred in self.body.cfg.preds(block) {
-            let inst = self.body.terminator(pred);
-            let mut index = 0;
-            self.body.dfg.inst(inst).visit_successors(|dest| {
-                let edge = EdgeRef { inst, index };
-                index += 1;
-                if dest.block == block {
-                    assert_eq!(dest.args.len(), arity, "incoming argument count mismatch");
-                    let value = incoming(edge);
-                    assert_eq!(
-                        self.body.dfg.value_type(value),
-                        ty,
-                        "argument type mismatch"
-                    );
-                    let mut args = dest.args.to_vec();
-                    args.push(value);
-                    edits.push((edge, args));
+            let start = edits.len();
+            for (edge, old) in self.body.outgoing_edges(pred) {
+                if old.block != block {
+                    continue;
                 }
-            });
+                assert_eq!(old.args.len(), arity, "incoming argument count mismatch");
+                let value = incoming(edge);
+                assert_eq!(
+                    self.body.dfg.value_type(value),
+                    ty,
+                    "argument type mismatch"
+                );
+                let mut dest = old.into_owned();
+                dest.args.push(value);
+                edits.push(EdgeEdit {
+                    index: edge.index,
+                    dest,
+                });
+            }
+            batches.push((self.body.terminator(pred), start..edits.len()));
         }
         let param = self.body.dfg.append_block_param(block, ty);
-        for (edge, args) in edits {
-            self.body.dfg.redirect_edge(edge, block, &args);
+        for (inst, range) in batches {
+            self.apply_edge_edits(inst, &edits[range]);
         }
         param
     }
@@ -275,15 +277,69 @@ impl<'a> FuncEditor<'a> {
         self.body.dfg.remap_functions(map);
     }
 
-    /// Edit every successor occurrence of a placed instruction, keeping the CFG in sync.
-    pub fn edit_successors(&mut self, inst: Inst, edit: impl FnMut(&mut SuccessorData)) {
+    /// Inspect all original edges before committing any replacements.
+    /// Return None to keep an edge. The result counts actual changes.
+    pub fn rewrite_edges(
+        &mut self,
+        inst: Inst,
+        mut rewrite: impl FnMut(&FuncBody, EdgeRef, Successor<'_>) -> Option<SuccessorData>,
+    ) -> usize {
+        let edits: SmallVec<[_; 2]> = self
+            .body
+            .dfg
+            .edges(inst)
+            .filter_map(|(edge, old)| {
+                let dest = rewrite(self.body, edge, old)?;
+                (dest.as_view() != old).then_some(EdgeEdit {
+                    index: edge.index,
+                    dest,
+                })
+            })
+            .collect();
+        self.apply_edge_edits(inst, &edits);
+        edits.len()
+    }
+
+    /// Apply replacements in strictly increasing successor order. All indices
+    /// refer to the original instruction. Only retargeting affects adjacency.
+    pub fn apply_edge_edits(&mut self, inst: Inst, edits: &[EdgeEdit]) {
+        if edits.is_empty() {
+            return;
+        }
+        self.replace_edges(
+            inst,
+            edits.iter().map(|edit| (edit.index, edit.dest.as_view())),
+        );
+    }
+
+    /// Redirect one occurrence without allocating a replacement argument list.
+    pub fn redirect_edge(&mut self, edge: EdgeRef, target: Block, args: &[Value]) {
+        let dest = Successor {
+            block: target,
+            args,
+        };
+        self.replace_edges(edge.inst, core::iter::once((edge.index, dest)));
+    }
+
+    fn replace_edges<'b>(
+        &mut self,
+        inst: Inst,
+        edits: impl Iterator<Item = (u32, Successor<'b>)> + Clone,
+    ) {
         let block = self
             .body
             .layout
             .inst_block(inst)
             .expect("instruction not placed");
-        self.body.dfg.edit_successors(inst, edit);
-        self.sync_edges(block);
+        for (_, dest) in edits.clone() {
+            assert!(
+                self.body.dfg.blocks.get(dest.block).is_some(),
+                "unknown target"
+            );
+        }
+        if self.body.dfg.replace_edges(inst, edits) {
+            self.sync_edges(block);
+        }
     }
 
     /// Intern vector bytes without validation; the validator checks their layout.
@@ -319,54 +375,27 @@ impl<'a> FuncEditor<'a> {
         });
     }
 
-    /// Edit exactly one outgoing edge, maintaining operands, uses and CFG
-    /// adjacency. Type and dominance contracts remain explicit validation.
-    pub fn redirect_edge(&mut self, edge: EdgeRef, target: Block, args: &[Value]) {
-        assert!(self.body.dfg.blocks.get(target).is_some(), "unknown target");
-        let block = self
-            .body
-            .layout
-            .inst_block(edge.inst)
-            .expect("edge instruction not placed");
-        if self.body.dfg.redirect_edge(edge, target, args) {
-            self.sync_edges(block);
-        }
-    }
-
-    /// Update one use in place. Argument values do not affect CFG adjacency.
-    pub fn set_edge_arg(&mut self, edge: EdgeRef, index: usize, value: Value) {
-        let (_, args) = self.body.dfg.edge_args(edge);
-        assert!(
-            index < (args.end - args.start) as usize,
-            "successor argument index out of bounds"
-        );
-        self.body
-            .dfg
-            .set_operand(edge.inst, args.start + index as u32, value);
-    }
-
     /// Rebind a conditional branch while preserving or swapping its original edges.
-    pub fn rewrite_branch(&mut self, inst: Inst, condition: Value, swap_edges: bool) -> bool {
+    pub fn rewrite_branch(&mut self, inst: Inst, condition: Value, swap_edges: bool) {
         debug_assert_eq!(self.body.dfg.value_type(condition), crate::Type::BOOL);
         let crate::InstView::Br {
-            condition: old,
             then_dest,
             else_dest,
+            ..
         } = self.body.dfg.inst(inst)
         else {
             panic!("conditional branch required");
         };
         if !swap_edges || then_dest == else_dest {
-            if old == condition {
-                return false;
-            }
             self.set_operand(inst, 0, condition);
-            return true;
+            return;
         }
-        let yes = SuccessorData::new(else_dest.block, else_dest.args);
-        let no = SuccessorData::new(then_dest.block, then_dest.args);
-        self.replace_inst(inst, |w| w.br(condition, yes.as_view(), no.as_view()));
-        true
+        let yes = else_dest.into_owned();
+        let no = then_dest.into_owned();
+        // A permutation of complete edges preserves CFG adjacency.
+        self.body
+            .dfg
+            .replace_inst(inst, |w| w.br(condition, yes.as_view(), no.as_view()));
     }
 
     /// Replace a branch with a jump along the selected edge, retaining its args.
@@ -382,7 +411,9 @@ impl<'a> FuncEditor<'a> {
 
     pub(crate) fn append_existing(&mut self, block: Block, inst: Inst) {
         self.body.layout.append_inst(block, inst);
-        self.sync_edges(block);
+        if self.body.dfg.opcode(inst).is_terminator() || !self.body.cfg.succs(block).is_empty() {
+            self.sync_edges(block);
+        }
     }
 
     pub fn append_inst(
@@ -468,24 +499,13 @@ impl<'a> FuncEditor<'a> {
 
     /// Move placement only. Callers must preserve dominance and terminator rules.
     pub fn move_before(&mut self, inst: Inst, before: Inst) {
-        let old = self
-            .body
-            .layout()
-            .inst_block(inst)
-            .expect("instruction not in layout");
-        let new = self
-            .body
-            .layout()
+        self.body
+            .layout
             .inst_block(before)
             .expect("anchor not in layout");
-        if inst == before {
-            return;
-        }
-        self.body.layout.detach_inst(inst);
-        self.body.layout.insert_before(before, inst);
-        self.sync_edges(old);
-        if new != old {
-            self.sync_edges(new);
+        if inst != before {
+            self.detach_for_move(inst);
+            self.body.layout.insert_before(before, inst);
         }
     }
 
@@ -494,15 +514,21 @@ impl<'a> FuncEditor<'a> {
             self.body.layout().contains_block(block),
             "destination not in layout"
         );
-        let old = self
+        if self.body.layout.last_inst(block) != Some(inst) {
+            self.detach_for_move(inst);
+            self.append_existing(block, inst);
+        }
+    }
+
+    fn detach_for_move(&mut self, inst: Inst) {
+        let block = self
             .body
-            .layout()
+            .layout
             .inst_block(inst)
             .expect("instruction not in layout");
+        let was_last = self.body.layout.last_inst(block) == Some(inst);
         self.body.layout.detach_inst(inst);
-        self.body.layout.append_inst(block, inst);
-        self.sync_edges(old);
-        if block != old {
+        if was_last {
             self.sync_edges(block);
         }
     }
@@ -579,10 +605,7 @@ impl<'a> FuncEditor<'a> {
     fn sync_edges(&mut self, block: Block) {
         let mut successors = SmallVec::<[Block; 2]>::new();
         if let Some(inst) = self.body.layout().last_inst(block) {
-            self.body
-                .dfg()
-                .inst(inst)
-                .visit_successors(|call| successors.push(call.block));
+            successors.extend(self.body.dfg.edges(inst).map(|(_, edge)| edge.block));
         }
         successors.sort_unstable();
         successors.dedup();

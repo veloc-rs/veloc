@@ -330,51 +330,44 @@ pub(super) fn instructions(layouts: &[Layout], records: &[RecordDef]) -> String 
     out.push_str("_ => None,\n");
     out.push_str("} }\n}\n");
     out.push_str(&super::compact::generate(layouts, records));
-    edit_successors(&mut out, layouts);
-    out.push_str(&successors(layouts));
+    successors(&mut out, layouts);
     out
 }
 
-fn successors(layouts: &[Layout]) -> String {
-    let mut output = String::from(
-        "impl<'a> crate::InstView<'a> {\n    /// Visit outgoing block calls in storage order, preserving edge arguments and duplicates.\n    pub fn visit_successors(&self, mut f: impl FnMut(crate::Successor<'a>)) {\nself.try_visit_successors::<core::convert::Infallible>(|edge| { f(edge); Ok(()) }).unwrap_or_else(|never| match never {});\n}\n/// Visit successors in storage order, stopping at the first error.\npub fn try_visit_successors<E>(&self, mut f: impl FnMut(crate::Successor<'a>) -> core::result::Result<(), E>) -> core::result::Result<(), E> {\n        match self {\n",
-    );
-    for format in layouts {
-        let edges: Vec<_> = format
-            .fields
-            .iter()
-            .filter(|field| field.policy.references.is_edge() || field.policy.references.is_edges())
-            .collect();
-        if edges.is_empty() {
+pub(super) fn max_edge_groups(layouts: &[Layout]) -> usize {
+    layouts
+        .iter()
+        .map(|layout| layout.edge_fields().count())
+        .max()
+        .unwrap_or(0)
+}
+
+fn successors(out: &mut String, layouts: &[Layout]) {
+    let groups = max_edge_groups(layouts);
+    writeln!(
+        out,
+        "impl<'a> InstView<'a> {{
+        /// Borrow all successors in field order, including parallel edges.
+        pub fn successors(&self) -> impl Iterator<Item = Successor<'a>> + use<'a> {{
+            let mut groups = [(None::<Successor<'a>>, Successors::stored(&[], &[])); {groups}];
+            match self {{"
+    )
+    .unwrap();
+    for layout in layouts {
+        if layout.edge_fields().next().is_none() {
             continue;
         }
-        let bindings = edges
-            .iter()
-            .enumerate()
-            .map(|(index, field)| format!("{}: edge{index}", field.name))
-            .collect::<Vec<_>>()
-            .join(", ");
-        writeln!(
-            output,
-            "            crate::InstView::{} {{ {bindings}, .. }} => {{",
-            format.name
-        )
-        .unwrap();
-        for (index, field) in edges.iter().enumerate() {
-            if field.policy.references.is_edges() {
-                writeln!(
-                    output,
-                    "                for call in edge{index}.iter() {{ f(call)?; }}"
-                )
-                .unwrap();
+        writeln!(out, "{} => {{", layout.pattern()).unwrap();
+        for (group, (i, field)) in layout.edge_fields().enumerate() {
+            if field.access() == Some(Access::Edge) {
+                writeln!(out, "groups[{group}].0 = Some(*_field{i});").unwrap();
             } else {
-                writeln!(output, "                f(*edge{index})?;").unwrap();
+                writeln!(out, "groups[{group}].1 = *_field{i};").unwrap();
             }
         }
-        output.push_str("            },\n");
+        out.push_str("},\n");
     }
-    output.push_str("            _ => {},\n        }\nOk(())\n    }\n}\n");
-    output
+    out.push_str("_ => {} } groups.into_iter().flat_map(|(one, table)| one.into_iter().chain(table.iter())) } }\n");
 }
 
 fn from_values(out: &mut String, layouts: &[Layout]) {
@@ -471,66 +464,4 @@ fn import_view(out: &mut String, layouts: &[Layout], records: &[RecordDef]) {
         .unwrap();
     }
     out.push_str("} }\n");
-}
-
-fn edit_successors(out: &mut String, layouts: &[Layout]) {
-    out.push_str("impl crate::dfg::DataFlowGraph {\npub fn edit_successors(&mut self, inst: Inst, mut edit: impl FnMut(&mut crate::SuccessorData)) {\nmatch self.inst(inst) {\n");
-    for layout in layouts {
-        if !layout
-            .fields
-            .iter()
-            .any(|f| matches!(f.access(), Some(Access::Edge | Access::Edges)))
-        {
-            continue;
-        }
-        let pat = layout.pattern().replace("Self::", "InstView::");
-        writeln!(out, "{pat} => {{").unwrap();
-        for (i, f) in layout.fields.iter().enumerate() {
-            let value = match f.access() {
-                Some(Access::Array) => format!("*_field{i}"),
-                Some(Access::Values) => format!("_field{i}.to_vec()"),
-                Some(Access::Edge) => {
-                    format!("crate::SuccessorData::new(_field{i}.block, _field{i}.args)")
-                }
-                Some(Access::Edges) => format!(
-                    "_field{i}.iter().map(|s| crate::SuccessorData::new(s.block, s.args)).collect::<alloc::vec::Vec<_>>()"
-                ),
-                _ => format!("_field{i}"),
-            };
-            let mutable = if matches!(f.access(), Some(Access::Edge | Access::Edges)) {
-                "mut "
-            } else {
-                ""
-            };
-            writeln!(out, "let {mutable}_arg{i} = {value};").unwrap();
-        }
-        for (i, f) in layout.fields.iter().enumerate() {
-            match f.access() {
-                Some(Access::Edge) => writeln!(out, "edit(&mut _arg{i});").unwrap(),
-                Some(Access::Edges) => {
-                    writeln!(out, "for successor in &mut _arg{i} {{ edit(successor); }}").unwrap()
-                }
-                _ => {}
-            }
-        }
-        let args = layout
-            .fields
-            .iter()
-            .enumerate()
-            .map(|(i, f)| match f.access() {
-                Some(Access::Values) => format!("&_arg{i}"),
-                Some(Access::Edge) => format!("_arg{i}.as_view()"),
-                Some(Access::Edges) => format!("_arg{i}.iter().map(crate::SuccessorData::as_view)"),
-                _ => format!("_arg{i}"),
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        writeln!(
-            out,
-            "self.replace_inst(inst, |writer| writer.{}({args})); }},",
-            super::constructor_name(&layout.name)
-        )
-        .unwrap();
-    }
-    out.push_str("_ => {}, } } }\n");
 }

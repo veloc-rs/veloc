@@ -87,15 +87,11 @@ impl Solver {
         let view = dfg.inst(inst);
         if view.is_terminator() {
             let choice = self.successors(f, inst);
-            let mut index = 0;
-            view.visit_successors(|edge| {
+            for (reference, edge) in dfg.edges(inst) {
                 if matches!(choice, Successors::All)
-                    || matches!(choice, Successors::One(i) if i == index)
+                    || matches!(choice, Successors::One(i) if i == reference.index as usize)
                 {
-                    if self.edges.insert(EdgeRef {
-                        inst,
-                        index: index as u32,
-                    }) {
+                    if self.edges.insert(reference) {
                         self.incoming[edge.block] += 1;
                     }
                     self.activate(f, edge.block);
@@ -103,8 +99,7 @@ impl Solver {
                         self.update(f, param, self.fact(f, arg));
                     }
                 }
-                index += 1;
-            });
+            }
             return;
         }
         let results = dfg.inst_results(inst);

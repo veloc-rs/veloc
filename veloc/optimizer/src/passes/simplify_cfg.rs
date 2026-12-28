@@ -1,10 +1,10 @@
 //! Fold terminators and absorb linear jump chains before forwarding empty blocks.
 use super::BlockWorklist;
-use crate::rewrite::{self, EdgeTarget};
+use crate::rewrite;
 use crate::{FunctionPass, OptConfig, PassOutcome, Profile};
 use cranelift_entity::SecondaryMap;
 use veloc_analyzer::AnalysisManager;
-use veloc_mir::{Block, FuncBody, Inst, InstView, Successor, Value};
+use veloc_mir::{Block, FuncBody, Inst, InstView, Successor, SuccessorData, Value};
 
 pub struct SimplifyCfgPass;
 
@@ -72,9 +72,11 @@ impl Batch {
         };
         self.lost_edges |= f.cfg().succs(block).len() < before;
 
-        let count = rewrite::redirect_edges(f, last, |f, _, edge| self.forwarding.forward(f, edge));
+        let count = f
+            .edit()
+            .rewrite_edges(last, |f, _, edge| self.forwarding.forward(f, edge));
         if count != 0 {
-            self.forwarded += count;
+            self.forwarded += count as u64;
             edited = true;
             // Both arms may now agree. Propagate the jump back immediately.
             self.fold(f, last);
@@ -108,7 +110,7 @@ struct Forwarding {
 }
 
 impl Forwarding {
-    fn forward(&mut self, f: &FuncBody, edge: Successor<'_>) -> Option<EdgeTarget> {
+    fn forward(&mut self, f: &FuncBody, edge: Successor<'_>) -> Option<SuccessorData> {
         let jump = f.layout().first_inst(edge.block)?;
         let InstView::Jump { dest } = f.dfg().inst(jump) else {
             return None;
@@ -129,8 +131,8 @@ impl Forwarding {
                 self.positions[param] = index;
             }
         }
-        let mut target = EdgeTarget::new(dest);
-        for arg in &mut target.dest.args {
+        let mut target = dest.into_owned();
+        for arg in &mut target.args {
             let i = self.positions[*arg];
             if params.get(i) == Some(arg) {
                 *arg = edge.args[i];
