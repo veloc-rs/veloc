@@ -15,6 +15,32 @@ fn active_edges(query: &ValueQuery<'_>, term: Inst) -> Vec<u32> {
 }
 
 #[test]
+fn an_unreached_block_does_not_share_the_entry_edge_at_offset_zero() {
+    let mut module = ModuleParser::new()
+        .parse(
+            "local function choose() -> i32
+             block0():
+               br bool(true), block2(), block1()
+             block1():
+               jump block2()
+             block2():
+               return i32(0)",
+        )
+        .unwrap();
+    module.validate().unwrap();
+    let body = module.body_mut(FuncId(0)).unwrap();
+    let decls = Default::default();
+    let mut am = AnalysisManager::new(body, &decls);
+    let query = am.values();
+    let f = query.function();
+    assert_eq!(active_edges(&query, f.terminator(Block(0))), [0]);
+    assert!(!query.is_executable(Block(1)));
+    assert!(active_edges(&query, f.terminator(Block(1))).is_empty());
+    assert!(query.is_executable(Block(2)));
+    assert_eq!(f.successor_count(Block(2)), 0);
+}
+
+#[test]
 fn sparse_table_edges_across_words_and_cache_invalidation() {
     let table = vec!["block1()"; 130].join(", ");
     let mut module = ModuleParser::new()

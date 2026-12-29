@@ -343,6 +343,7 @@ pub(super) fn max_edge_groups(layouts: &[Layout]) -> usize {
 }
 
 fn successors(out: &mut String, layouts: &[Layout]) {
+    let mut counts = String::new();
     let groups = max_edge_groups(layouts);
     writeln!(
         out,
@@ -357,17 +358,36 @@ fn successors(out: &mut String, layouts: &[Layout]) {
         if layout.edge_fields().next().is_none() {
             continue;
         }
-        writeln!(out, "{} => {{", layout.pattern()).unwrap();
+        let pattern = layout.pattern();
+        let mut fixed = 0;
+        let mut terms = Vec::new();
+        writeln!(out, "{pattern} => {{").unwrap();
         for (group, (i, field)) in layout.edge_fields().enumerate() {
             if field.access() == Some(Access::Edge) {
+                fixed += 1;
                 writeln!(out, "groups[{group}].0 = Some(*_field{i});").unwrap();
             } else {
+                terms.push(format!("_field{i}.len()"));
                 writeln!(out, "groups[{group}].1 = *_field{i};").unwrap();
             }
         }
         out.push_str("},\n");
+        if fixed != 0 {
+            terms.push(fixed.to_string());
+        }
+        writeln!(counts, "{pattern} => {},", terms.join(" + ")).unwrap();
     }
-    out.push_str("_ => {} } groups.into_iter().flat_map(|(one, table)| one.into_iter().chain(table.iter())) } }\n");
+    out.push_str("_ => {} } groups.into_iter().flat_map(|(one, table)| one.into_iter().chain(table.iter())) }\n");
+    writeln!(
+        out,
+        "/// Count successor occurrences, including parallel edges, without walking the table.
+        pub fn successor_count(&self) -> usize {{ match self {{
+            {counts}
+            _ => 0,
+        }} }}
+    }}"
+    )
+    .unwrap();
 }
 
 fn from_values(out: &mut String, layouts: &[Layout]) {

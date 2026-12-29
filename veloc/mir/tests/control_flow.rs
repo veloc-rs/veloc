@@ -50,6 +50,9 @@ fn retaining_params_renumbers_definitions_and_parallel_edge_arguments() {
         .unwrap();
     let func = module.body_mut(veloc_mir::FuncId(0)).unwrap();
     let block = Block(1);
+    assert_eq!(func.cfg().succs(Block(0)), [block]);
+    assert_eq!(func.successor_count(Block(0)), 2);
+    assert_eq!(func.successor_count(block), 0);
     let last = func.edit().add_param(block, veloc_mir::Type::I32, |edge| {
         [Value(2), Value(1)][edge.index as usize]
     });

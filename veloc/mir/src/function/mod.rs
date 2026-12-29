@@ -120,6 +120,11 @@ impl FuncBody {
         self.layout.last_inst(block).expect("terminated block")
     }
 
+    /// Number of outgoing edges, counting repeated destinations separately.
+    pub fn successor_count(&self, block: Block) -> usize {
+        self.dfg.inst(self.terminator(block)).successor_count()
+    }
+
     /// Outgoing edges in terminator order, including repeated destinations.
     pub fn outgoing_edges(&self, block: Block) -> impl Iterator<Item = (EdgeRef, Successor<'_>)> {
         self.dfg.edges(self.terminator(block))

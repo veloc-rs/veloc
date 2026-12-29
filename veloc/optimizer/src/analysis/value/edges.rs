@@ -1,6 +1,5 @@
 use super::{Fact, ValueFacts, range::IntRange};
 use bitvec::vec::BitVec;
-use core::num::NonZeroUsize;
 use cranelift_entity::SecondaryMap;
 use veloc_mir::{
     Block, EdgeRef, FuncBody, Inst, InstView, IntCC, Successor, Value, dfg::DataFlowGraph,
@@ -34,20 +33,13 @@ fn executable_successors(view: InstView<'_>, selector: Fact) -> impl Iterator<It
             filter = Some((default, range, bits));
             slot(range.unsigned_min())..slot(range.unsigned_max()) + 1
         }
-        _ => 0..successor_count(view),
+        _ => 0..view.successor_count(),
     };
     indices.filter(move |&i| {
         filter.is_none_or(|(default, range, bits)| {
             i == default || (range.contains(i as u64) && bits.allows(i as u64))
         })
     })
-}
-
-fn successor_count(view: InstView<'_>) -> usize {
-    match view {
-        InstView::BrTable { table, .. } => table.len(),
-        _ => view.successors().count(),
-    }
 }
 
 /// Snapshot the selector before propagation updates the solver. Advance the
@@ -77,35 +69,49 @@ pub fn unique_successor(view: InstView<'_>, fact: impl FnMut(Value) -> Fact) -> 
 
 /// Allocate one contiguous run of bits per reachable terminator. Parallel
 /// edges have separate positions even when their destination block is shared.
-#[derive(Default)]
 pub(super) struct ExecutableEdges {
-    offsets: SecondaryMap<Block, Option<NonZeroUsize>>,
+    offsets: SecondaryMap<Block, usize>,
     active: BitVec,
+}
+
+const UNREACHED: usize = usize::MAX;
+
+impl Default for ExecutableEdges {
+    fn default() -> Self {
+        Self {
+            offsets: SecondaryMap::with_default(UNREACHED),
+            active: BitVec::new(),
+        }
+    }
 }
 
 impl ExecutableEdges {
     pub fn is_executable(&self, block: Block) -> bool {
-        self.offsets[block].is_some()
+        self.offsets[block] != UNREACHED
     }
 
     pub fn enter(&mut self, f: &FuncBody, block: Block) -> bool {
         if self.is_executable(block) {
             return false;
         }
-        let view = f.dfg().inst(f.terminator(block));
-        let count = successor_count(view);
-        self.offsets[block] = NonZeroUsize::new(self.active.len() + 1);
-        self.active.resize(self.active.len() + count, false);
+        let start = self.active.len();
+        self.offsets[block] = start;
+        self.active.resize(start + f.successor_count(block), false);
         true
     }
 
+    fn bit_index(&self, source: Block, index: u32) -> usize {
+        debug_assert!(self.is_executable(source));
+        self.offsets[source] + index as usize
+    }
+
     pub fn activate(&mut self, source: Block, index: u32) -> bool {
-        let bit = self.offsets[source].unwrap().get() - 1 + index as usize;
+        let bit = self.bit_index(source, index);
         !self.active.replace(bit, true)
     }
 
     pub fn contains(&self, source: Block, index: u32) -> bool {
-        self.offsets[source].is_some_and(|offset| self.active[offset.get() - 1 + index as usize])
+        self.is_executable(source) && self.active[self.bit_index(source, index)]
     }
 }
 

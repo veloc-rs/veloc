@@ -400,6 +400,7 @@ mod tests {
         );
         assert_eq!(table.iter().nth(1).unwrap().args, &[Value(2), Value(3)]);
         let view = dfg.inst(inst);
+        assert_eq!(view.successor_count(), 4);
         for (index, successor) in table.iter().enumerate() {
             assert_eq!(view.successors().nth(index), Some(successor));
         }
@@ -419,9 +420,11 @@ mod tests {
         let mut dfg = DataFlowGraph::new();
         let edge = SuccessorData::new(Block(1), &[Value(0)]);
         let jump = dfg.create_inst(|writer| writer.jump(edge.as_view()));
+        assert_eq!(dfg.inst(jump).successor_count(), 1);
         assert_eq!(dfg.inst(jump).successors().next(), Some(edge.as_view()));
         assert_eq!(dfg.inst(jump).successors().nth(1), None);
         let nop = dfg.create_inst(|writer| writer.nop());
+        assert_eq!(dfg.inst(nop).successor_count(), 0);
         assert_eq!(dfg.inst(nop).successors().next(), None);
     }
 }
