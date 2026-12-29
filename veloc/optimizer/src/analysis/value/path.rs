@@ -98,8 +98,8 @@ impl<'q, 'f> PathFacts<'q, 'f> {
             }
         }
         let dfg = self.base.function().dfg();
-        let [a, b] = args.map(|v| self.fact(v).range(dfg.value_type(v)));
-        a?.compare(kind, &b?)
+        let [a, b] = args;
+        self.fact(a).compare(kind, self.fact(b), dfg.value_type(a))
     }
 
     /// Facts are scoped to an edge occurrence, including parallel table cases.

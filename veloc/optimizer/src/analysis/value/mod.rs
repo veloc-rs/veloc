@@ -13,6 +13,7 @@ pub use fact::Fact;
 pub use path::PathFacts;
 pub use query::ValueQuery;
 pub(super) use sparse::ValueFacts;
+pub(crate) use sparse::evaluate;
 
 use veloc_mir::Type;
 

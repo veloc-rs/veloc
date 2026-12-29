@@ -341,20 +341,26 @@ original operand positions or established constants. Identities are distinct
 from constant facts: two different values described as `Varying` are not equal
 operands.
 
-The value lattice is `Unknown`, `Constant`, an integer `Range`, or `Varying`.
-`Unknown` means an iterative analysis has not supplied information yet, not an
-IR undef value. Different integer constants join to a typed range instead of
-immediately becoming `Varying`. Singleton ranges become constants; full ranges
-become `Varying`. Floating-point constants keep their exact bit patterns and do
-not enter integer range arithmetic.
-SCCP first applies spec identities and concrete evaluation through `fold_inst`,
-then transfers integer ranges through comparisons, add/subtract/multiply,
-negation, AND/OR/XOR, integer conversions and unsigned division/remainder with a
-proven nonzero divisor. A Select with a varying condition joins its arms through
-`Fact::select`. These transfer functions live in `range.rs`; scheduling and
-convergence remain owned by SCCP, independently of spec rule generation.
-Unsupported or effectful operations produce `Varying` rather than waiting on
-unknown inputs.
+The value lattice contains `Unknown`, `Constant`, `Integer` and `Varying`.
+`Unknown` means the solver is waiting for information. An integer fact combines
+a range with known zero and one bits. Normalization turns a singleton into a
+constant and a full range with no known bits into `Varying`. Floating-point
+constants keep their exact bit patterns.
+
+Sparse propagation, contextual queries and predicate simplification share
+`evaluate` in `sparse.rs`. It computes one fact per result in MIR order before
+the solver publishes any updates. Memory operations produce `Varying`.
+For pure instructions, `fold_inst` tries identities and concrete evaluation
+first. A fold to an operand preserves its entire fact. For an unresolved
+`Select`, a pending condition yields `Unknown` and a varying condition joins
+both arms, allowing a known arm to contribute while the other is pending.
+
+Once inputs are available, `range.rs` and `bits.rs` supply independent integer
+facts for a single normalization step. Checked arithmetic infers the wrapped
+value and signed overflow flag separately. Unsigned division and remainder
+require a proven nonzero divisor. Shifts need only the count bits used by MIR
+after reduction modulo the operand width. Results without a proof are
+`Varying`.
 
 Integer facts use `IntRange`, one half-open interval on the fixed-width
 bit-pattern circle, following LLVM's ConstantRange representation. Two `u64`

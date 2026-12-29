@@ -1,7 +1,7 @@
 //! One half-open interval on the fixed-width integer circle, like LLVM's
 //! ConstantRange. Disconnected results are conservatively covered by one arc.
-use super::{Fact, integer_mask, integer_width};
-use veloc_mir::{Inst, InstView, IntCC, Opcode, ScalarConst, Type, Value, dfg::DataFlowGraph};
+use super::{integer_mask, integer_width};
+use veloc_mir::{InstView, IntCC, Opcode, ScalarConst, Type, Value};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IntRange {
@@ -103,12 +103,6 @@ impl IntRange {
         (self.len() == 1).then(|| ScalarConst::from_bits(self.ty, self.lower).unwrap())
     }
 
-    pub(crate) fn fact(self) -> Fact {
-        // Empty means an infeasible constraint, not a pending SCCP fact.
-        assert!(!self.is_empty(), "empty range is not a value fact");
-        Fact::integer(self, Default::default())
-    }
-
     /// Smallest covering arc. Ties prefer the smaller unsigned lower bound.
     /// The result contains both inputs, but may also fill a gap between them.
     pub(crate) fn union(&self, other: &Self) -> Self {
@@ -183,8 +177,32 @@ impl IntRange {
         Self::interval(ty, lo.into(), u128::from(hi) + 1)
     }
 
-    pub(crate) fn signed_bounds(&self) -> (i128, i128) {
-        self.bounds(true)
+    /// Signed overflow is certain only when every possible result lies
+    /// beyond the same bound. Products of signed 64-bit endpoints fit in i128.
+    pub(crate) fn signed_overflow(&self, opcode: Opcode, rhs: &Self) -> Option<bool> {
+        let (al, ah) = self.bounds(true);
+        let (bl, bh) = rhs.bounds(true);
+        let (lo, hi) = match opcode {
+            Opcode::IAddWithOverflow => (al + bl, ah + bh),
+            Opcode::ISubWithOverflow => (al - bh, ah - bl),
+            Opcode::IMulWithOverflow => {
+                let products = [al * bl, al * bh, ah * bl, ah * bh];
+                (
+                    *products.iter().min().unwrap(),
+                    *products.iter().max().unwrap(),
+                )
+            }
+            _ => return None,
+        };
+        let max = (self.mask() >> 1) as i128;
+        let min = -max - 1;
+        if lo >= min && hi <= max {
+            Some(false)
+        } else if hi < min || lo > max {
+            Some(true)
+        } else {
+            None
+        }
     }
 
     fn bounds(&self, signed: bool) -> (i128, i128) {
@@ -361,56 +379,41 @@ impl IntRange {
         ))
     }
 }
-/// Transfer a single integer result. Operations that can still trap, or whose
-/// semantics are unsupported, return None so callers retain the instruction.
-pub fn evaluate(
-    dfg: &DataFlowGraph,
-    inst: Inst,
-    mut fact: impl FnMut(Value) -> Fact,
-) -> Option<Fact> {
-    let &[result] = dfg.inst_results(inst) else {
-        return None;
-    };
-    let ty = dfg.value_type(result);
-    integer_width(ty)?;
-    let mut range = |value| fact(value).range(dfg.value_type(value));
-    let output = match (dfg.opcode(inst), dfg.operands(inst)) {
-        (Opcode::Select, &[condition, yes, no]) => {
-            return Some(fact(condition).select(fact(yes), fact(no)));
-        }
-        (Opcode::IEqz, &[arg]) => {
+
+/// Infer the integer result range. Unsupported operations and possible
+/// division traps supply no range. Checked arithmetic also wraps at this width.
+pub(super) fn evaluate(
+    view: InstView<'_>,
+    ty: Type,
+    mut range: impl FnMut(Value) -> Option<IntRange>,
+) -> Option<IntRange> {
+    use Opcode::*;
+    match view {
+        InstView::Unary { opcode, arg } => {
             let a = range(arg)?;
-            return Some(
-                a.compare(IntCC::Eq, &IntRange::interval(a.ty, 0, 1))
-                    .map_or(Fact::Varying, |v| Fact::Constant(v.into())),
-            );
-        }
-        (Opcode::Wrap, &[arg]) => range(arg)?.truncate(ty),
-        (Opcode::ExtendU, &[arg]) => range(arg)?.zero_extend(ty),
-        (Opcode::ExtendS, &[arg]) => range(arg)?.sign_extend(ty),
-        (Opcode::INeg, &[arg]) => range(arg)?.wrapping_neg(),
-        (opcode, &[lhs, rhs]) => {
-            let a = range(lhs)?;
-            let b = range(rhs)?;
-            if let InstView::IntCompare { kind, .. } = dfg.inst(inst) {
-                return Some(
-                    a.compare(kind, &b)
-                        .map_or(Fact::Varying, |v| Fact::Constant(v.into())),
-                );
-            }
-            match opcode {
-                Opcode::IAdd => a.wrapping_add(&b),
-                Opcode::ISub => a.wrapping_sub(&b),
-                Opcode::IMul => a.wrapping_mul(&b),
-                Opcode::IAnd => a.bitand(&b),
-                Opcode::IOr => a.bitor(&b),
-                Opcode::IXor => a.bitxor(&b),
-                Opcode::IDivU => a.div_unsigned(&b)?,
-                Opcode::IRemU => a.rem_unsigned(&b)?,
+            Some(match opcode {
+                Wrap => a.truncate(ty),
+                ExtendU => a.zero_extend(ty),
+                ExtendS => a.sign_extend(ty),
+                INeg => a.wrapping_neg(),
                 _ => return None,
-            }
+            })
         }
-        _ => return None,
-    };
-    Some(output.fact())
+        InstView::Binary { opcode, args } => {
+            let [lhs, rhs] = *args;
+            let (a, b) = (range(lhs)?, range(rhs)?);
+            Some(match opcode {
+                IAdd | IAddWithOverflow => a.wrapping_add(&b),
+                ISub | ISubWithOverflow => a.wrapping_sub(&b),
+                IMul | IMulWithOverflow => a.wrapping_mul(&b),
+                IAnd => a.bitand(&b),
+                IOr => a.bitor(&b),
+                IXor => a.bitxor(&b),
+                IDivU => a.div_unsigned(&b)?,
+                IRemU => a.rem_unsigned(&b)?,
+                _ => return None,
+            })
+        }
+        _ => None,
+    }
 }

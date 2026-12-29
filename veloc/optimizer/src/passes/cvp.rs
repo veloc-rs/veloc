@@ -84,21 +84,16 @@ fn simplify(query: &mut ValueQuery<'_>, inst: Inst) -> Option<Edit> {
             Some(Edit::Binary(if divide { IDivU } else { IRemU }, None))
         }
         IAddWithOverflow | ISubWithOverflow | IMulWithOverflow => {
-            // MIR overflow flags are signed. All products of two signed
-            // 64-bit endpoints fit in i128, including MIN * MIN.
             let a = query.range_at(lhs, inst)?;
             let b = query.range_at(rhs, inst)?;
-            let (al, ah) = a.signed_bounds();
-            let (bl, bh) = b.signed_bounds();
-            let max = (a.mask() >> 1) as i128;
-            let fits = |v| (-max - 1..=max).contains(&v);
+            if a.signed_overflow(opcode, &b)? {
+                return None;
+            }
             let op = match opcode {
-                IAddWithOverflow if fits(al + bl) && fits(ah + bh) => IAdd,
-                ISubWithOverflow if fits(al - bh) && fits(ah - bl) => ISub,
-                IMulWithOverflow if [al * bl, al * bh, ah * bl, ah * bh].into_iter().all(fits) => {
-                    IMul
-                }
-                _ => return None,
+                IAddWithOverflow => IAdd,
+                ISubWithOverflow => ISub,
+                IMulWithOverflow => IMul,
+                _ => unreachable!(),
             };
             Some(Edit::NoOverflow(op))
         }

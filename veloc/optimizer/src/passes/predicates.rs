@@ -1,7 +1,7 @@
 //! Dominator-scoped facts from conditional edges. A fact is installed only at
 //! a unique-predecessor successor and undone on leaving its dominator subtree.
 //! This exposes path-specific constants without cloning code or changing CFG.
-use crate::analysis::value::{Fact, PathFacts, ValueQuery, range};
+use crate::analysis::value::{Fact, PathFacts, ValueQuery, evaluate};
 use crate::{AnalysisManager, FunctionPass, OptConfig, PassOutcome, Profile};
 use cranelift_entity::{EntitySet, SecondaryMap};
 use veloc_analyzer::Dominators;
@@ -103,23 +103,22 @@ fn collect(query: ValueQuery<'_>, dom: &Dominators) -> Vec<OperandEdit> {
                     });
                 }
             }
-            let fact = match f.dfg().inst(inst) {
-                InstView::IntCompare { kind, args } => facts
-                    .comparison(kind, *args)
-                    .map(|truth| Fact::Constant(ScalarConst::from(truth))),
-                _ => None,
+            let results = f.dfg().inst_results(inst);
+            if let InstView::IntCompare { kind, args } = f.dfg().inst(inst)
+                && let Some(truth) = facts.comparison(kind, *args)
+            {
+                facts.bind_constant(results[0], truth.into());
+                continue;
             }
-            .or_else(|| range::evaluate(f.dfg(), inst, |v| facts.fact(v)));
-            match fact {
-                Some(Fact::Constant(c)) => {
-                    let result = f.dfg().first_result(inst).unwrap();
-                    facts.bind_constant(result, c);
+            let inferred = evaluate(f, inst, |v| facts.fact(v));
+            for (&result, fact) in results.iter().zip(inferred) {
+                match fact {
+                    Fact::Constant(c) => facts.bind_constant(result, c),
+                    Fact::Integer { range, .. } => {
+                        facts.refine(result, range);
+                    }
+                    _ => {}
                 }
-                Some(Fact::Integer { range, .. }) => {
-                    let result = f.dfg().first_result(inst).unwrap();
-                    facts.refine(result, range);
-                }
-                _ => {}
             }
         }
         work.push((block, Some(checkpoint)));

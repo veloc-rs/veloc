@@ -273,3 +273,63 @@ block0():
     assert!(!pm.run_on_module(&mut module), "{module}");
     module.validate().unwrap();
 }
+
+#[test]
+fn checked_arithmetic_infers_wrapped_values_and_flags_independently() {
+    let mut module = ModuleParser::new()
+        .parse(
+            "local function checked(x: i8) -> (i8, bool, i8, bool, i8, bool)
+             block0():
+               a: i8 = iand x, i8(7)
+               (sum: i8, safe_flag: bool) = iadd-with-overflow a, i8(8)
+               (diff: i8, overflow: bool) = isub-with-overflow a, i8(-128)
+               (product: i8, maybe: bool) = imul-with-overflow a, i8(32)
+               return sum, safe_flag, diff, overflow, product, maybe",
+        )
+        .unwrap();
+    module.validate().unwrap();
+    let body = module.body_mut(FuncId(0)).unwrap();
+    let decls = Default::default();
+    let mut am = AnalysisManager::new(body, &decls);
+    let query = am.values();
+    let f = query.function();
+    let args = f.dfg().operands(f.terminator(Block(0)));
+    let bounds = |value| {
+        let range = query.fact(value).range(veloc_mir::Type::I8).unwrap();
+        (range.unsigned_min(), range.unsigned_max())
+    };
+    assert_eq!(bounds(args[0]), (8, 15));
+    assert_eq!(query.fact(args[1]).constant(), Some(false.into()));
+    assert_eq!(bounds(args[2]), (128, 135));
+    assert_eq!(query.fact(args[3]).constant(), Some(true.into()));
+    assert_eq!(bounds(args[4]), (0, 224));
+    assert!(matches!(query.fact(args[5]), Fact::Varying));
+}
+
+#[test]
+fn shifts_use_only_the_significant_bits_of_inferred_counts() {
+    let mut module = ModuleParser::new()
+        .parse(
+            "local function shifts(x: i32, c: bool) -> (i32, i32, i32)
+             block0():
+               jump block1(i32(3))
+             block1(n: i32):
+               y: i32 = ishl x, n
+               count: i32 = select c, i32(3), i32(35)
+               z: i32 = ishr-u x, count
+               uncertain: i32 = select c, i32(2), i32(3)
+               w: i32 = ishl x, uncertain
+               return y, z, w",
+        )
+        .unwrap();
+    module.validate().unwrap();
+    let body = module.body_mut(FuncId(0)).unwrap();
+    let decls = Default::default();
+    let mut am = AnalysisManager::new(body, &decls);
+    let query = am.values();
+    let f = query.function();
+    let args = f.dfg().operands(f.terminator(Block(1)));
+    assert_eq!(query.fact(args[0]).bits().zero, 7);
+    assert_eq!(query.fact(args[1]).bits().zero, 0xe000_0000);
+    assert!(matches!(query.fact(args[2]), Fact::Varying));
+}

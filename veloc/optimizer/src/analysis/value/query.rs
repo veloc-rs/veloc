@@ -1,10 +1,5 @@
 //! Bounded, demand-driven queries over a converged, immutable snapshot.
-use super::{
-    Fact, KnownBits, ValueFacts,
-    bits::width_mask,
-    range::{self, IntRange},
-};
-use crate::rewrite::{self, Fold};
+use super::{Fact, KnownBits, ValueFacts, bits::width_mask, evaluate, range::IntRange};
 use hashbrown::HashMap;
 use smallvec::SmallVec;
 use veloc_mir::{
@@ -129,7 +124,7 @@ impl<'a> ValueQuery<'a> {
         let f = self.f;
         let facts = self.facts;
         let dfg = f.dfg();
-        if dfg.inst_results(inst).len() != 1 || !rewrite::can_fold(dfg.opcode(inst)) {
+        if dfg.inst_results(inst).len() != 1 || !dfg.opcode(inst).memory_effect().is_none() {
             return None;
         }
         let block = f.layout().inst_block(inst)?;
@@ -142,25 +137,20 @@ impl<'a> ValueQuery<'a> {
             if matches!(dfg.inst(inst), InstView::IntCompare { .. })
                 || matches!(dfg.opcode(inst), Opcode::Select | Opcode::IEqz)
             {
-                return range::evaluate(dfg, inst, |v| self.fact_at(v, inst))?.constant();
+                return evaluate(f, inst, |v| self.fact_at(v, inst))[0].constant();
             }
             return None;
         }
         let mut common = None;
         for &(edge, dest) in self.inputs(block) {
-            let constant = |v| {
+            let result = evaluate(f, inst, |v| {
                 if let Some(i) = local_param(v) {
-                    facts.fact_on_edge(f, dest.args[i], edge).constant()
+                    facts.fact_on_edge(f, dest.args[i], edge)
                 } else {
-                    facts.fact(f, v).constant()
+                    facts.fact(f, v)
                 }
-            };
-            let folds = rewrite::fold_with_args(dfg, inst, args, constant)?;
-            let c = match folds.as_slice() {
-                [Fold::Constant(c)] => *c,
-                [Fold::Operand(i)] => constant(args[*i])?,
-                _ => return None,
-            };
+            });
+            let c = result[0].constant()?;
             if common.is_some_and(|previous| previous != c) {
                 return None;
             }

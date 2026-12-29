@@ -1,6 +1,6 @@
 use super::KnownBits;
 use super::range::IntRange;
-use veloc_mir::{ScalarConst, Type};
+use veloc_mir::{IntCC, ScalarConst, Type};
 
 /// Value-propagation lattice. Unknown means no information has arrived yet,
 /// not an IR undef value. Facts never serve as operand identities.
@@ -134,6 +134,16 @@ impl Fact {
             Self::Varying => IntRange::full(ty),
             _ => self.known_range(),
         }
+    }
+
+    pub(super) fn compare(self, kind: IntCC, rhs: Self, ty: Type) -> Option<bool> {
+        if matches!(kind, IntCC::Eq | IntCC::Ne) {
+            let (a, b) = (self.bits(), rhs.bits());
+            if a.one & b.zero != 0 || b.one & a.zero != 0 {
+                return Some(kind == IntCC::Ne);
+            }
+        }
+        self.range(ty)?.compare(kind, &rhs.range(ty)?)
     }
 
     /// Select between facts after established operand/constant folds have run.

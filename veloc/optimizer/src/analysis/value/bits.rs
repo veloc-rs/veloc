@@ -12,47 +12,70 @@ impl KnownBits {
         f: &FuncBody,
         inst: Inst,
         result: Value,
-        bits: impl Fn(Value) -> Self,
+        mut bits: impl FnMut(Value) -> Self,
     ) -> Option<Self> {
         let mask = width_mask(f, result);
         if mask == 0 {
             return None;
         }
         let args = f.dfg().operands(inst);
-        let get = |index| bits(args[index]);
+        let mut get = |index| bits(args[index]);
         let opcode = f.dfg().opcode(inst);
         let mut known = match opcode {
-            Opcode::IAnd => KnownBits {
-                zero: get(0).zero | get(1).zero,
-                one: get(0).one & get(1).one,
-            },
-            Opcode::IOr => KnownBits {
-                zero: get(0).zero & get(1).zero,
-                one: get(0).one | get(1).one,
-            },
-            Opcode::IXor => KnownBits {
-                zero: (get(0).zero & get(1).zero) | (get(0).one & get(1).one),
-                one: (get(0).zero & get(1).one) | (get(0).one & get(1).zero),
-            },
-            Opcode::Select => KnownBits {
-                zero: get(1).zero & get(2).zero,
-                one: get(1).one & get(2).one,
-            },
+            Opcode::IAnd => {
+                let (a, b) = (get(0), get(1));
+                Self {
+                    zero: a.zero | b.zero,
+                    one: a.one & b.one,
+                }
+            }
+            Opcode::IOr => {
+                let (a, b) = (get(0), get(1));
+                Self {
+                    zero: a.zero & b.zero,
+                    one: a.one | b.one,
+                }
+            }
+            Opcode::IXor => {
+                let (a, b) = (get(0), get(1));
+                Self {
+                    zero: (a.zero & b.zero) | (a.one & b.one),
+                    one: (a.zero & b.one) | (a.one & b.zero),
+                }
+            }
+            Opcode::Select => {
+                let (yes, no) = (get(1), get(2));
+                Self {
+                    zero: yes.zero & no.zero,
+                    one: yes.one & no.one,
+                }
+            }
             Opcode::Wrap => get(0),
-            Opcode::ExtendU => KnownBits {
-                zero: get(0).zero | !width_mask(f, args[0]),
-                one: get(0).one,
-            },
+            Opcode::ExtendU => {
+                let source = get(0);
+                Self {
+                    zero: source.zero | !width_mask(f, args[0]),
+                    one: source.one,
+                }
+            }
             Opcode::ExtendS => {
+                let source = get(0);
                 let input = width_mask(f, args[0]);
                 let sign = (input >> 1) + 1;
-                KnownBits {
-                    zero: get(0).zero | if get(0).zero & sign != 0 { !input } else { 0 },
-                    one: get(0).one | if get(0).one & sign != 0 { !input } else { 0 },
+                Self {
+                    zero: source.zero | if source.zero & sign != 0 { !input } else { 0 },
+                    one: source.one | if source.one & sign != 0 { !input } else { 0 },
                 }
             }
             Opcode::IShl | Opcode::IShrU | Opcode::IShrS => {
-                let amount = shift(f, args, mask)?;
+                // MIR reduces the shift count modulo the power-of-two width.
+                // Only the low bits of the count need to be known.
+                let count = get(1);
+                let low = u64::from(mask.count_ones() - 1);
+                if (count.zero | count.one) & low != low {
+                    return None;
+                }
+                let amount = (count.one & low) as u32;
                 let source = get(0);
                 if opcode == Opcode::IShl {
                     KnownBits {
