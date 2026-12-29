@@ -349,11 +349,13 @@ constants keep their exact bit patterns.
 
 Sparse propagation, contextual queries and predicate simplification share
 `evaluate` in `sparse.rs`. It computes one fact per result in MIR order before
-the solver publishes any updates. Memory operations produce `Varying`.
-For pure instructions, `fold_inst` tries identities and concrete evaluation
-first. A fold to an operand preserves its entire fact. For an unresolved
+the solver publishes any updates. `fold_inst` first tries identities and
+concrete evaluation for eligible instructions. A fold to an operand
+preserves its entire fact. For an unresolved
 `Select`, a pending condition yields `Unknown` and a varying condition joins
 both arms, allowing a known arm to contribute while the other is pending.
+Other unresolved instructions, including loads and calls, yield `Unknown`
+while any operand is pending.
 
 Once inputs are available, `range.rs` and `bits.rs` supply independent integer
 facts for a single normalization step. Checked arithmetic infers the wrapped

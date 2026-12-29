@@ -182,10 +182,6 @@ pub(crate) fn evaluate(
     if results.is_empty() {
         return SmallVec::new();
     }
-    let opcode = dfg.opcode(inst);
-    if !opcode.memory_effect().is_none() {
-        return smallvec![Fact::Varying; results.len()];
-    }
     let args = dfg.operands(inst);
     if let Some(folds) = rewrite::fold_inst(dfg, inst, |v| fact(v).constant()) {
         return folds
@@ -197,6 +193,7 @@ pub(crate) fn evaluate(
             .collect();
     }
 
+    let opcode = dfg.opcode(inst);
     // A pending arm must not suppress facts from the other arm.
     if opcode == Opcode::Select {
         return smallvec![fact(args[0]).select(fact(args[1]), fact(args[2]))];

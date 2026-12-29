@@ -112,7 +112,7 @@ impl<'a> ValueQuery<'a> {
         let f = self.f;
         let facts = self.facts;
         let dfg = f.dfg();
-        if dfg.inst_results(inst).len() != 1 || !dfg.opcode(inst).memory_effect().is_none() {
+        if dfg.inst_results(inst).len() != 1 {
             return None;
         }
         let block = f.layout().inst_block(inst)?;
