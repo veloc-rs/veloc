@@ -1,8 +1,8 @@
 //! Fold terminators and absorb linear jump chains before forwarding empty blocks.
-use super::BlockWorklist;
 use crate::rewrite;
 use crate::{AnalysisManager, FunctionPass, OptConfig, PassOutcome, Profile};
 use cranelift_entity::SecondaryMap;
+use veloc_collections::EntityWorklist;
 use veloc_mir::{Block, FuncBody, Inst, InstView, Successor, SuccessorData, ValueDef};
 
 pub struct SimplifyCfgPass;
@@ -22,7 +22,7 @@ impl FunctionPass for SimplifyCfgPass {
         loop {
             let (removed, order) = f.edit().remove_unreachable();
             // Visit heads first, including chains exposed by folding branches.
-            let mut work = BlockWorklist::new(order.into_iter().rev());
+            let mut work: EntityWorklist<_> = order.into_iter().rev().collect();
             let mut batch = Batch::default();
             while let Some(block) = work.pop() {
                 batch.simplify(f, block, &mut work);
@@ -47,7 +47,7 @@ struct Batch {
 }
 
 impl Batch {
-    fn simplify(&mut self, f: &mut FuncBody, block: Block, work: &mut BlockWorklist) {
+    fn simplify(&mut self, f: &mut FuncBody, block: Block, work: &mut EntityWorklist<Block>) {
         // Earlier edits may have absorbed this block or bypassed its last incoming edge.
         if block != f.entry_block() && f.cfg().preds(block).is_empty() {
             return;

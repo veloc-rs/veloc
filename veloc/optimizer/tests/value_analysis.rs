@@ -168,7 +168,7 @@ fn value_queries_share_one_solve_until_mutation() {
             .report()
             .summaries()
             .flat_map(|summary| summary.metrics)
-            .find(|(metric, _)| metric.name == "sccp.evaluations")
+            .find(|(metric, _)| metric.name == "analysis.values.evaluations")
             .unwrap()
             .1
     };
@@ -252,4 +252,24 @@ fn self_loop_wakes_its_terminator_when_only_known_bits_change() {
     // must requeue the same terminator even though neither bound changes.
     assert_eq!(active_edges(&query, term), [0, 1, 2]);
     assert!(!query.is_executable(Block(3)));
+}
+
+#[test]
+fn scalar_known_bits_do_not_eliminate_vector_truncation() {
+    use veloc_optimizer::{OptConfig, PassManager, passes::bits::BitsPass};
+
+    let mut module = ModuleParser::new()
+        .parse(
+            "local function truncate(x: i32<4>) -> i32<4>
+block0():
+  narrow: i16<4> = wrap x
+  wide: i32<4> = extendu narrow
+  return wide",
+        )
+        .unwrap();
+    module.validate().unwrap();
+    let mut pm = PassManager::new(OptConfig::new(veloc_interpreter::DATA_LAYOUT));
+    pm.add_function_pass(BitsPass);
+    assert!(!pm.run_on_module(&mut module), "{module}");
+    module.validate().unwrap();
 }

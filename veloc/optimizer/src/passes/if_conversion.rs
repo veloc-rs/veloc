@@ -1,9 +1,7 @@
 //! Convert cheap conditional computations to boolean expressions and selects.
+use crate::rewrite::ValueMapper;
 use crate::{AnalysisManager, FunctionPass, OptConfig, PassOutcome, Profile};
-use std::collections::HashMap;
-use veloc_mir::{
-    FuncBody, Inst, InstView, Opcode, ScalarConst, Successor, SuccessorData, Type, Value,
-};
+use veloc_mir::{FuncBody, Inst, InstView, Opcode, ScalarConst, Successor, SuccessorData, Type};
 pub struct IfConversionPass;
 impl FunctionPass for IfConversionPass {
     fn reuse_key(&self) -> Option<core::any::TypeId> {
@@ -165,50 +163,24 @@ fn diamond(f: &mut FuncBody, branch: Inst) -> bool {
             Some((body, SuccessorData::new(dest.block, dest.args)))
         };
         let arms = match (arm(&yes), arm(&no)) {
-            (Some(a), Some(b)) if a.1.block == b.1.block && a.1.block != parent => {
-                vec![a, b]
-            }
-            (Some(a), _) if a.1.block == no.block => vec![a, (Vec::new(), no.clone())],
-            (_, Some(b)) if b.1.block == yes.block => vec![(Vec::new(), yes.clone()), b],
+            (Some(a), Some(b)) if a.1.block == b.1.block && a.1.block != parent => [a, b],
+            (Some(a), _) if a.1.block == no.block => [a, (Vec::new(), no.clone())],
+            (_, Some(b)) if b.1.block == yes.block => [(Vec::new(), yes.clone()), b],
             _ => return false,
         };
         Some(arms)
     };
-    let mut edges = vec![yes, no];
+    let mut edges = [yes, no];
     if let Some(arms) = arms {
         for (edge, (insts, dest)) in edges.iter_mut().zip(arms) {
             if edge.block == dest.block {
                 continue;
             }
-            let mut map: HashMap<Value, Value> = f
-                .dfg()
-                .block_params(edge.block)
-                .iter()
-                .copied()
-                .zip(edge.args.iter().copied())
-                .collect();
+            let mut map = ValueMapper::for_edge(f, edge.as_view());
             for inst in insts {
-                let args: Vec<_> = f
-                    .dfg()
-                    .operands(inst)
-                    .iter()
-                    .map(|v| map.get(v).copied().unwrap_or(*v))
-                    .collect();
-                let results = f.dfg().inst_results(inst).to_vec();
-                let types: Vec<_> = results.iter().map(|&v| f.dfg().value_type(v)).collect();
-                let new =
-                    f.edit()
-                        .insert_before(branch, |w| w.copy_with_operands(inst, &args), &types);
-                for (old, &new) in results.into_iter().zip(f.dfg().inst_results(new)) {
-                    map.insert(old, new);
-                }
+                map.clone_before(f, inst, branch);
             }
-            let args: Vec<_> = dest
-                .args
-                .iter()
-                .map(|v| map.get(v).copied().unwrap_or(*v))
-                .collect();
-            *edge = SuccessorData::new(dest.block, &args);
+            *edge = map.map_successor(dest);
         }
     }
     let mut args = Vec::new();

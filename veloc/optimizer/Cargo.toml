@@ -5,6 +5,7 @@ edition = { workspace = true }
 rust-version = { workspace = true }
 
 [dependencies]
+veloc-collections.workspace = true
 veloc-profile.workspace = true
 veloc-policy.workspace = true
 veloc-bytecode = { workspace = true }

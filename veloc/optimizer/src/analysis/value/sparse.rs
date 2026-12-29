@@ -51,14 +51,7 @@ impl ValueFacts {
         let Some(allowed) = edges::constraint(f.dfg(), edge, value) else {
             return global;
         };
-        let Some(range) = global.range(f.dfg().value_type(value)) else {
-            return global;
-        };
-        let refined = range.intersect(&allowed);
-        if refined.is_empty() || refined == range {
-            return global;
-        }
-        Fact::integer(refined, global.bits())
+        global.refine(allowed).unwrap_or(global)
     }
 }
 
@@ -101,8 +94,8 @@ impl<'f> Solver<'f> {
                 self.visit_inst(inst);
             }
         }
-        profile.count("sccp.evaluations", self.evaluations);
-        profile.count("sccp.updates", self.updates);
+        profile.count("analysis.values.evaluations", self.evaluations);
+        profile.count("analysis.values.updates", self.updates);
         self.facts
     }
 

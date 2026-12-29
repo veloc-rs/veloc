@@ -24,8 +24,8 @@ impl FunctionPass for BranchTableLowering {
     fn run(&self, cx: &mut FunctionSession<'_>) -> crate::Result<()> {
         let f = cx.function();
         let tables: Vec<_> = f
-            .blocks()
-            .flat_map(|b| f.block_insts(b))
+            .layout()
+            .insts()
             .filter(|&id| {
                 f.inst(id).generic_opcode() == Some(GenericOpcode::Brjt)
                     && f.inst(id).fields().successors().len().saturating_sub(1) <= self.max_cases

@@ -16,11 +16,7 @@ impl FunctionPass for FoldLoadExtensions {
 
     fn run(&self, cx: &mut FunctionSession<'_>) -> crate::Result<()> {
         use TargetInst::*;
-        let consumers: Vec<_> = cx
-            .function()
-            .blocks()
-            .flat_map(|b| cx.function().block_insts(b))
-            .collect();
+        let consumers: Vec<_> = cx.function().layout().insts().collect();
         let mut f = cx.edit();
         for consumer in consumers {
             let MachineOpcode::Target(op) = f.inst(consumer).opcode() else {

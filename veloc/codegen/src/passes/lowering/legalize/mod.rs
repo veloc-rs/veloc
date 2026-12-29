@@ -6,7 +6,7 @@ pub use info::*;
 
 use crate::error::{Error, Result};
 use crate::target::TargetMachine;
-use std::collections::VecDeque;
+use veloc_collections::EntityWorklist;
 use veloc_lir::function::EditChanges;
 use veloc_lir::{FuncEditor, InstId, MachineFunction, SymbolTable};
 
@@ -21,7 +21,7 @@ impl<'a> Legalizer<'a> {
 
     /// Explicit read-only checkpoint. Uses the same matcher as execution.
     pub fn verify(&self, function: &MachineFunction) -> Result<()> {
-        for id in function.blocks().flat_map(|b| function.block_insts(b)) {
+        for id in function.layout().insts() {
             check_call_abi(function, id)?;
             let inst = function.inst(id);
             if inst.is_generic() && !inst.is_call_frame() {
@@ -48,13 +48,8 @@ impl<'a> Legalizer<'a> {
         symbols: &mut SymbolTable,
     ) -> Result<bool> {
         let mut modified = false;
-        let mut pending: VecDeque<_> = function
-            .blocks()
-            .flat_map(|block| function.block_insts(block))
-            .collect();
-        let mut queued: hashbrown::HashSet<_> = pending.iter().copied().collect();
-        while let Some(id) = pending.pop_front() {
-            queued.remove(&id);
+        let mut pending: EntityWorklist<_> = function.layout().insts().collect();
+        while let Some(id) = pending.pop() {
             let Some(changes) = self.step(function, id, target, symbols)? else {
                 continue;
             };
@@ -62,8 +57,8 @@ impl<'a> Legalizer<'a> {
             // A surviving root must be checked again even if only its neighbours
             // were edited. Removed instructions need no further processing.
             for changed in changes.insts.into_iter().chain(core::iter::once(id)) {
-                if function.inst_block(changed).is_some() && queued.insert(changed) {
-                    pending.push_back(changed);
+                if function.inst_block(changed).is_some() {
+                    pending.push(changed);
                 }
             }
         }

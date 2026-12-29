@@ -3,8 +3,8 @@
 //! increment. Extensions and pointer formation remain after the recurrence.
 use crate::{AnalysisManager, FunctionPass, OptConfig, PassOutcome, Profile};
 use smallvec::SmallVec;
-use veloc_analyzer::graph::DominatorTree;
-use veloc_mir::{EdgeEdit, FuncBody, InstView, Opcode, Value, ValueDef};
+use veloc_analyzer::Dominance;
+use veloc_mir::{EdgeEdit, InstView, Opcode, ValueDef};
 
 pub struct StrengthPass;
 impl FunctionPass for StrengthPass {
@@ -12,13 +12,10 @@ impl FunctionPass for StrengthPass {
         "StrengthPass"
     }
     fn run(&self, am: &mut AnalysisManager<'_>, _: &OptConfig, metrics: &Profile) -> PassOutcome {
+        let dom = am.take_dominators();
+        let dominance = Dominance::new(&dom);
         let f = am.function_mut();
-        let dom = DominatorTree::compute(f.cfg(), f.entry_block());
-        let insts: Vec<_> = f
-            .layout()
-            .block_order()
-            .flat_map(|b| f.layout().block_insts(b))
-            .collect();
+        let insts: Vec<_> = f.layout().insts().collect();
         let mut changed = 0;
         for inst in insts {
             let InstView::Binary {
@@ -54,7 +51,7 @@ impl FunctionPass for StrengthPass {
                 let [entry] = entries[..] else {
                     continue;
                 };
-                if !available(f, factor, entry, &dom) {
+                if !dominance.available_at_end(f, factor, entry) {
                     continue;
                 }
                 let mut edges = Vec::new();
@@ -82,7 +79,7 @@ impl FunctionPass for StrengthPass {
                                     } if *b == induction => Some(*a),
                                     _ => None,
                                 });
-                            if step.is_none_or(|v| !available(f, v, entry, &dom)) {
+                            if step.is_none_or(|v| !dominance.available_at_end(f, v, entry)) {
                                 continue 'candidate;
                             }
                             step
@@ -141,20 +138,5 @@ impl FunctionPass for StrengthPass {
         }
         metrics.count("strength.recurrences", changed);
         PassOutcome::from(changed != 0)
-    }
-}
-fn available(
-    f: &FuncBody,
-    v: Value,
-    at: veloc_mir::Block,
-    dom: &DominatorTree<veloc_mir::Block>,
-) -> bool {
-    match f.dfg().value_def(v) {
-        ValueDef::StackSlot { .. } | ValueDef::FunctionParam(_) | ValueDef::Const(_) => true,
-        ValueDef::BlockParam(b, _) => dom.dominates(b, at),
-        ValueDef::Inst(i) => f
-            .layout()
-            .inst_block(i)
-            .is_some_and(|b| dom.dominates(b, at)),
     }
 }

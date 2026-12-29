@@ -6,7 +6,7 @@ use super::facts::{fact, known_bits_with_returns};
 use super::{KnownBits, conversion};
 use crate::{ModulePass, OptConfig, PassOutcome, Profile};
 use cranelift_entity::SecondaryMap;
-use std::collections::VecDeque;
+use veloc_collections::EntityWorklist;
 use veloc_mir::{FuncId, InstView, Module};
 
 pub struct ReturnBitsPass;
@@ -19,35 +19,25 @@ impl ModulePass for ReturnBitsPass {
     fn run(&self, module: &mut Module, _: &OptConfig, metrics: &Profile) -> PassOutcome {
         let mut summaries = SecondaryMap::<FuncId, Vec<KnownBits>>::new();
         let mut callers = SecondaryMap::<FuncId, Vec<FuncId>>::new();
-        let mut pending = VecDeque::new();
-        let mut queued = SecondaryMap::<FuncId, bool>::new();
+        let mut pending = EntityWorklist::default();
         for (id, function) in module.functions() {
             let Some(body) = function.body else { continue };
             summaries[id] = vec![
                 KnownBits::default();
                 module.signatures()[function.decl.signature].returns().len()
             ];
-            pending.push_back(id);
-            queued[id] = true;
-            for block in body.layout().block_order() {
-                for inst in body.layout().block_insts(block) {
-                    if let InstView::Call { func_id, .. } = body.dfg().inst(inst) {
-                        callers[func_id].push(id);
-                    }
+            pending.push(id);
+            for inst in body.layout().insts() {
+                if let InstView::Call { func_id, .. } = body.dfg().inst(inst) {
+                    callers[func_id].push(id);
                 }
             }
         }
-        while let Some(id) = pending.pop_front() {
-            queued[id] = false;
+        while let Some(id) = pending.pop() {
             let body = module.function(id).body.unwrap();
-            let insts: Vec<_> = body
-                .layout()
-                .block_order()
-                .flat_map(|b| body.layout().block_insts(b))
-                .collect();
-            let facts = known_bits_with_returns(body, &insts, &summaries);
+            let facts = known_bits_with_returns(body, &summaries);
             let mut summary: Option<Vec<KnownBits>> = None;
-            for &inst in &insts {
+            for inst in body.layout().insts() {
                 if let InstView::Return { values } = body.dfg().inst(inst) {
                     let bits: Vec<_> = values.iter().map(|&v| fact(body, &facts, v)).collect();
                     if let Some(summary) = &mut summary {
@@ -65,21 +55,12 @@ impl ModulePass for ReturnBitsPass {
                 continue;
             }
             summaries[id] = summary;
-            for &caller in &callers[id] {
-                if !queued[caller] {
-                    queued[caller] = true;
-                    pending.push_back(caller);
-                }
-            }
+            pending.extend(callers[id].iter().copied());
         }
         let mut changed = 0;
         for (_, body) in module.bodies_mut() {
-            let insts: Vec<_> = body
-                .layout()
-                .block_order()
-                .flat_map(|b| body.layout().block_insts(b))
-                .collect();
-            let facts = known_bits_with_returns(body, &insts, &summaries);
+            let insts: Vec<_> = body.layout().insts().collect();
+            let facts = known_bits_with_returns(body, &summaries);
             for &inst in insts.iter().rev() {
                 if let Some(edit) = conversion(body, inst, |v| fact(body, &facts, v)) {
                     edit.apply(body, inst);

@@ -135,6 +135,11 @@ impl<Block: EntityRef + ReservedValue, Inst: EntityRef + ReservedValue> EntityLa
             links: |b| (self.blocks[b].prev.expand(), self.blocks[b].next.expand()),
         }
     }
+    /// Placed instructions in physical block order, skipping empty blocks.
+    pub fn insts(&self) -> impl DoubleEndedIterator<Item = Inst> + '_ {
+        self.block_order().flat_map(|block| self.block_insts(block))
+    }
+
     /// Instructions in execution order; yields stable IDs, not array positions.
     pub fn block_insts(&self, block: Block) -> impl DoubleEndedIterator<Item = Inst> + '_ {
         Order {
@@ -451,6 +456,23 @@ mod tests {
     #[derive(Clone, Copy, PartialEq, Eq, Hash)]
     struct Inst(u32);
     cranelift_entity::entity_impl!(Inst, "inst");
+
+    #[test]
+    fn insts_follow_layout_in_both_directions() {
+        let mut layout = EntityLayout::new();
+        for b in 0..3 {
+            layout.append_block(Block(b));
+        }
+        layout.append_inst(Block(2), Inst(0));
+        layout.append_inst(Block(0), Inst(1));
+        layout.append_inst(Block(0), Inst(2));
+        layout.append_inst(Block(2), Inst(3));
+        layout.detach_inst(Inst(3));
+        assert!(layout.insts().eq([Inst(1), Inst(2), Inst(0)]));
+        assert!(layout.insts().rev().eq([Inst(0), Inst(2), Inst(1)]));
+        layout.move_block_before(Block(2), Block(0));
+        assert!(layout.insts().eq([Inst(0), Inst(1), Inst(2)]));
+    }
 
     fn check(layout: &EntityLayout<Block, Inst>, order: &mut InstOrder<Inst>) {
         for block in layout.block_order() {

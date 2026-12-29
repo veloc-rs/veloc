@@ -7,10 +7,9 @@ use super::{
 use cranelift_entity::SecondaryMap;
 use hashbrown::HashSet;
 use smallvec::SmallVec;
-use std::collections::VecDeque;
-use veloc_analyzer::Dominators;
-use veloc_mir::function::InstOrder;
-use veloc_mir::{Block, FuncBody, Inst, ValueDef};
+use veloc_analyzer::{Dominance, Dominators};
+use veloc_collections::EntityWorklist;
+use veloc_mir::{Block, FuncBody, Inst};
 
 /// References an imported value or literal, or one result of a planned instruction.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -320,8 +319,7 @@ struct Planner<'a> {
     ir: &'a Expressions<'a>,
     work: &'a mut usize,
     candidates: SecondaryMap<Root, SmallVec<[Candidate; 2]>>,
-    dom: &'a Dominators,
-    order: InstOrder,
+    dominance: Dominance<'a>,
 }
 
 impl Graph {
@@ -360,8 +358,7 @@ impl Graph {
     ) -> SecondaryMap<Root, SmallVec<[Candidate; 2]>> {
         let scope = self.profile.scope("egraph.rank", 0);
         let mut best = SecondaryMap::<Root, Rank>::new();
-        let mut queued = SecondaryMap::<Value, bool>::new();
-        let mut pending = VecDeque::new();
+        let mut pending = EntityWorklist::default();
         let values = self.values.iter().copied().filter(|&value| {
             !f.value_inst(value)
                 .is_some_and(|inst| self.kinds[inst] == InstKind::Folded)
@@ -373,24 +370,21 @@ impl Graph {
                 best[class] = Rank::ZERO;
                 continue;
             }
-            pending.push_back(value);
-            queued[value] = true;
+            pending.push(value);
         }
         while *work != 0 {
-            let Some(value) = pending.pop_front() else {
+            let Some(value) = pending.pop() else {
                 break;
             };
             *work -= 1;
-            queued[value] = false;
             let class = self.find(value);
             let rank = self.estimate_rank(f, value, model, &best);
             if rank.cost != usize::MAX && rank < best[class] {
                 best[class] = rank;
                 for &user in self.users(class) {
                     for &result in f.inst_results(user) {
-                        if f.as_const(self.find(result).value()).is_none() && !queued[result] {
-                            queued[result] = true;
-                            pending.push_back(result);
+                        if f.as_const(self.find(result).value()).is_none() {
+                            pending.push(result);
                         }
                     }
                 }
@@ -443,8 +437,7 @@ impl Graph {
             ir,
             work,
             candidates,
-            dom,
-            order: InstOrder::default(),
+            dominance: Dominance::new(dom),
         };
         let visits = planner.visits(anchors);
         let draft = planner.select(&visits);
@@ -472,7 +465,12 @@ impl Planner<'_> {
             visits.push(Visit::Enter);
             visits.extend(uses[block].iter().copied().map(Visit::Anchor));
             stack.push((block, true));
-            stack.extend(self.dom.children(block).map(|child| (child, false)));
+            stack.extend(
+                self.dominance
+                    .blocks
+                    .children(block)
+                    .map(|child| (child, false)),
+            );
         }
         visits
     }
@@ -595,7 +593,7 @@ impl Planner<'_> {
             };
             // A movable template may originally occur after this use or in a
             // sibling block. Updating it there cannot satisfy the planned use.
-            if !self.inst_dominates(original, anchor) {
+            if !self.dominance.inst_dominates(self.body, original, anchor) {
                 continue;
             }
             if updated.contains(&original) {
@@ -607,9 +605,12 @@ impl Planner<'_> {
                     debug_assert!(step.0 < id, "dependency precedes its user");
                     match steps[step.0].placement {
                         Placement::Before(before) => {
-                            before == original || self.inst_dominates(before, original)
+                            before == original
+                                || self.dominance.inst_dominates(self.body, before, original)
                         }
-                        Placement::Update(def) => self.inst_dominates(def, original),
+                        Placement::Update(def) => {
+                            self.dominance.inst_dominates(self.body, def, original)
+                        }
                     }
                 }
             });
@@ -678,22 +679,6 @@ impl Planner<'_> {
         analysis
     }
 
-    fn inst_dominates(&mut self, def: Inst, anchor: Inst) -> bool {
-        let Some(block) = self.body.layout().inst_block(def) else {
-            return false;
-        };
-        let use_block = self
-            .body
-            .layout()
-            .inst_block(anchor)
-            .expect("executable use");
-        if block == use_block {
-            self.order.comes_before(self.body.layout(), def, anchor)
-        } else {
-            self.dom.dominates(block, use_block)
-        }
-    }
-
     fn dominates(&mut self, value: Value, anchor: Inst) -> bool {
         if self.ir.as_const(value).is_some() {
             return true;
@@ -701,18 +686,7 @@ impl Planner<'_> {
         let Some(value) = self.ir.original_value(value) else {
             return false;
         };
-        match self.body.dfg().value_def(value) {
-            ValueDef::StackSlot { .. } | ValueDef::FunctionParam(_) | ValueDef::Const(_) => true,
-            ValueDef::BlockParam(block, _) => {
-                let use_block = self
-                    .body
-                    .layout()
-                    .inst_block(anchor)
-                    .expect("executable use");
-                block == use_block || self.dom.dominates(block, use_block)
-            }
-            ValueDef::Inst(def) => self.inst_dominates(def, anchor),
-        }
+        self.dominance.available_before(self.body, value, anchor)
     }
 
     /// On a cost tie prefer a definition already available here. Otherwise two

@@ -2,8 +2,8 @@
 //! Stores remain at their original positions: potentially aliasing reads still
 //! observe every write. No type-based alias assumption is required.
 use crate::{AnalysisManager, FunctionPass, OptConfig, PassOutcome, Profile};
-use veloc_analyzer::graph::LoopInfo;
-use veloc_mir::{InstView, ValueDef};
+use veloc_analyzer::{Dominance, graph::LoopInfo};
+use veloc_mir::InstView;
 
 pub struct LoopMemoryPass;
 impl FunctionPass for LoopMemoryPass {
@@ -15,6 +15,7 @@ impl FunctionPass for LoopMemoryPass {
         let decls = am.decls();
         let f = am.function_mut();
         let loops = LoopInfo::compute(f.cfg(), &dom);
+        let dominance = Dominance::new(&dom);
         let mut changed = 0;
         for &(latch, header) in loops.backedges() {
             if f.cfg().preds(latch) != [header] || f.cfg().succs(latch) != [header] {
@@ -44,14 +45,7 @@ impl FunctionPass for LoopMemoryPass {
             };
             let address = f.address(ptr, i64::from(offset));
             let ty = f.dfg().value_type(value);
-            let owner = match f.dfg().value_def(ptr) {
-                ValueDef::Inst(i) => f.layout().inst_block(i),
-                ValueDef::BlockParam(b, _) => Some(b),
-                ValueDef::StackSlot { .. } | ValueDef::FunctionParam(_) | ValueDef::Const(_) => {
-                    None
-                }
-            };
-            if owner.is_some_and(|b| !dom.dominates(b, entry)) {
+            if !dominance.available_at_end(f, ptr, entry) {
                 continue;
             }
             let mut safe = true;

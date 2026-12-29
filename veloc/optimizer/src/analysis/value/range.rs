@@ -1,18 +1,7 @@
 //! One half-open interval on the fixed-width integer circle, like LLVM's
 //! ConstantRange. Disconnected results are conservatively covered by one arc.
-use super::Fact;
+use super::{Fact, integer_mask, integer_width};
 use veloc_mir::{Inst, InstView, IntCC, Opcode, ScalarConst, Type, Value, dfg::DataFlowGraph};
-
-fn integer_bits(ty: Type) -> Option<u32> {
-    match ty {
-        Type::BOOL => Some(1),
-        Type::I8 => Some(8),
-        Type::I16 => Some(16),
-        Type::I32 => Some(32),
-        Type::I64 => Some(64),
-        _ => None,
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IntRange {
@@ -25,12 +14,12 @@ pub struct IntRange {
 
 impl IntRange {
     pub(crate) fn full(ty: Type) -> Option<Self> {
-        let modulus = 1u128 << integer_bits(ty)?;
+        let modulus = 1u128 << integer_width(ty)?;
         Some(Self::from_span(ty, 0, modulus))
     }
 
     fn modulus(&self) -> u128 {
-        1u128 << integer_bits(self.ty).unwrap()
+        1u128 << integer_width(self.ty).unwrap()
     }
 
     fn empty(ty: Type) -> Self {
@@ -43,7 +32,7 @@ impl IntRange {
 
     /// u128 arithmetic can represent a full 64-bit span without overflow.
     fn from_span(ty: Type, start: u128, len: u128) -> Self {
-        let modulus = 1u128 << integer_bits(ty).unwrap();
+        let modulus = 1u128 << integer_width(ty).unwrap();
         if len == 0 {
             return Self::empty(ty);
         }
@@ -82,7 +71,7 @@ impl IntRange {
 
     /// Project an inclusive mathematical interval onto the fixed-width domain.
     fn modular(ty: Type, min: u128, max: u128) -> Self {
-        let modulus = 1u128 << integer_bits(ty).unwrap();
+        let modulus = 1u128 << integer_width(ty).unwrap();
         let len = if max - min >= modulus - 1 {
             modulus
         } else {
@@ -92,7 +81,7 @@ impl IntRange {
     }
 
     pub(crate) fn constant(value: ScalarConst) -> Option<Self> {
-        integer_bits(value.ty())?;
+        integer_width(value.ty())?;
         Some(Self::from_span(value.ty(), value.to_bits().into(), 1))
     }
 
@@ -187,7 +176,7 @@ impl IntRange {
     }
 
     pub(crate) fn mask(&self) -> u64 {
-        (self.modulus() - 1) as u64
+        integer_mask(self.ty).unwrap()
     }
 
     pub(crate) fn inclusive(ty: Type, lo: u64, hi: u64) -> Self {
@@ -268,7 +257,7 @@ impl IntRange {
 
     fn sign_extend(&self, ty: Type) -> Self {
         let (min, max) = self.bounds(true);
-        let modulus = 1i128 << integer_bits(ty).unwrap();
+        let modulus = 1i128 << integer_width(ty).unwrap();
         Self::modular(ty, (modulus + min) as u128, (modulus + max) as u128)
     }
 
@@ -354,7 +343,7 @@ impl IntRange {
     /// Exact bit patterns satisfying `x kind constant`, including signed order.
     pub(crate) fn constraint(kind: IntCC, constant: ScalarConst) -> Option<Self> {
         let ty = constant.ty();
-        let modulus = 1u128 << integer_bits(ty)?;
+        let modulus = 1u128 << integer_width(ty)?;
         let bias = if kind.is_signed() { modulus / 2 } else { 0 };
         let c = (u128::from(constant.to_bits()) + bias) % modulus;
         let allowed = match kind {
@@ -383,7 +372,7 @@ pub fn evaluate(
         return None;
     };
     let ty = dfg.value_type(result);
-    integer_bits(ty)?;
+    integer_width(ty)?;
     let mut range = |value| fact(value).range(dfg.value_type(value));
     let output = match (dfg.opcode(inst), dfg.operands(inst)) {
         (Opcode::Select, &[condition, yes, no]) => {

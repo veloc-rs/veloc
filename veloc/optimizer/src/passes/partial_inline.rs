@@ -32,8 +32,7 @@ impl ModulePass for PartialInlinePass {
             };
             let sites: Vec<_> = body
                 .layout()
-                .block_order()
-                .flat_map(|b| body.layout().block_insts(b))
+                .insts()
                 .filter_map(|i| match body.dfg().inst(i) {
                     InstView::Call { func_id, .. } if func_id != caller => Some((i, func_id)),
                     _ => None,
@@ -105,11 +104,7 @@ fn shape(f: &FuncBody) -> Option<Shape> {
     };
     // Stack addresses cannot be transported across the new call boundary.
     // Small bodies are better handled by ordinary full inlining.
-    let all: Vec<_> = f
-        .layout()
-        .block_order()
-        .flat_map(|b| f.layout().block_insts(b))
-        .collect();
+    let all: Vec<_> = f.layout().insts().collect();
     if all.len() <= 32 || all.len() > 500 || f.used_stack_slots().next().is_some() {
         return None;
     }

@@ -1,11 +1,11 @@
 //! Backward demanded bits and forward known bits for scalar integer operations.
 //! Unknown operations observe every input bit. Forward facts meet at block
 //! parameters; module summaries can additionally describe direct call results.
-use crate::analysis::value::ValueQuery;
 use crate::analysis::value::bits::{KnownBits, constant, shift, width_mask};
+use crate::analysis::value::{ValueQuery, integer_mask};
 use crate::{AnalysisManager, FunctionPass, OptConfig, PassOutcome, Profile};
 use cranelift_entity::SecondaryMap;
-use std::collections::VecDeque;
+use veloc_collections::EntityWorklist;
 use veloc_mir::{FuncBody, Inst, InstView, Int, IntCC, Opcode, ScalarConst, Type, Value};
 mod facts;
 mod memory;
@@ -26,30 +26,23 @@ impl FunctionPass for BitsPass {
         metrics: &Profile,
     ) -> PassOutcome {
         let decls = am.decls();
-        let instructions = |f: &FuncBody| {
-            f.layout()
-                .block_order()
-                .flat_map(|b| f.layout().block_insts(b))
-                .collect::<Vec<_>>()
-        };
-        let mut insts = instructions(am.function());
+        let f = am.function();
         let mut changed = 0;
         if config.data_layout.little_endian
-            && insts
-                .iter()
-                .any(|&i| am.function().dfg().opcode(i) == Opcode::Store)
+            && f.layout()
+                .insts()
+                .any(|i| f.dfg().opcode(i) == Opcode::Store)
         {
-            let stores = memory::narrow_stores(am.values(), decls, &insts);
+            let stores = memory::narrow_stores(am.values(), decls);
             if !stores.is_empty() {
                 changed += stores.len();
                 let f = am.function_mut();
                 for store in stores {
                     store.apply(f);
                 }
-                insts = instructions(f);
             }
         }
-        let edits = demanded_edits(am.function(), &insts, config.data_layout.little_endian);
+        let edits = demanded_edits(am.function(), config.data_layout.little_endian);
         changed += apply(am, edits);
         // Changes to load widths and unobserved bits invalidate forward facts.
         let edits = known_edits(am.values());
@@ -108,10 +101,10 @@ impl Edit {
     }
 }
 
-fn demanded_edits(f: &FuncBody, insts: &[Inst], little_endian: bool) -> Vec<(Inst, Edit)> {
+fn demanded_edits(f: &FuncBody, little_endian: bool) -> Vec<(Inst, Edit)> {
     let mut edits = Vec::new();
-    let demanded = demands(f, insts);
-    for &inst in insts {
+    let demanded = demands(f);
+    for inst in f.layout().insts() {
         let Some(result) = f.dfg().first_result(inst) else {
             continue;
         };
@@ -238,11 +231,14 @@ fn conversion(f: &FuncBody, inst: Inst, mut known: impl FnMut(Value) -> KnownBit
             let result = f.dfg().first_result(inst).unwrap();
             let from = f.dfg().value_type(original);
             let to = f.dfg().value_type(result);
-            if to.element_bits() < from.element_bits() {
+            // Unsupported domains (notably vectors) cannot prove that
+            // truncation discarded only redundant bits.
+            let original_mask = integer_mask(from)?;
+            if integer_mask(to)? < original_mask {
                 return None;
             }
-            let narrow = width_mask(f, arg);
-            let high = width_mask(f, original) & !narrow;
+            let narrow = integer_mask(f.dfg().value_type(arg))?;
+            let high = original_mask & !narrow;
             let known = known(original);
             let sign = (narrow >> 1) + 1;
             let unchanged = if op == Opcode::ExtendU {
@@ -279,7 +275,8 @@ fn conversion(f: &FuncBody, inst: Inst, mut known: impl FnMut(Value) -> KnownBit
                 };
                 // A nonnegative value fitting the signed narrow domain has the
                 // same order after either signed or unsigned promotion.
-                let required = width_mask(f, original) & !(width_mask(f, args[index]) >> 1);
+                let required = integer_mask(f.dfg().value_type(original))?
+                    & !(integer_mask(literal.ty())? >> 1);
                 if known(original).zero & required != required {
                     continue;
                 }
@@ -299,15 +296,10 @@ fn conversion(f: &FuncBody, inst: Inst, mut known: impl FnMut(Value) -> KnownBit
     }
 }
 
-fn demands(f: &FuncBody, insts: &[Inst]) -> SecondaryMap<Value, u64> {
+fn demands(f: &FuncBody) -> SecondaryMap<Value, u64> {
     let mut demanded = SecondaryMap::<Value, u64>::new();
-    let mut pending: VecDeque<_> = insts.iter().rev().copied().collect();
-    let mut queued = SecondaryMap::<Inst, bool>::new();
-    for &inst in insts {
-        queued[inst] = true;
-    }
-    while let Some(inst) = pending.pop_front() {
-        queued[inst] = false;
+    let mut pending: EntityWorklist<_> = f.layout().insts().rev().collect();
+    while let Some(inst) = pending.pop() {
         let args = f.dfg().operands(inst);
         let result = f.dfg().first_result(inst);
         let mask = result.map_or(0, |v| width_mask(f, v));
@@ -368,10 +360,7 @@ fn demands(f: &FuncBody, insts: &[Inst]) -> SecondaryMap<Value, u64> {
             }
             demanded[value] |= bits;
             if let Some(def) = f.dfg().value_inst(value) {
-                if !queued[def] {
-                    queued[def] = true;
-                    pending.push_back(def);
-                }
+                pending.push(def);
             }
         }
     }

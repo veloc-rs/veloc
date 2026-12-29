@@ -14,7 +14,7 @@ impl FunctionPass for FoldConstantCasts {
     }
     fn run(&self, cx: &mut FunctionSession<'_>) -> crate::Result<()> {
         let mut f = cx.edit();
-        let insts: Vec<_> = f.blocks().flat_map(|b| f.block_insts(b)).collect();
+        let insts: Vec<_> = f.layout().insts().collect();
         loop {
             let mut changed = false;
             for &inst in &insts {

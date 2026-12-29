@@ -91,14 +91,7 @@ impl KnownBits {
 }
 
 pub fn width_mask(f: &FuncBody, value: Value) -> u64 {
-    let ty = f.dfg().value_type(value);
-    if ty.as_scalar().is_none() || !(ty.is_integer() || ty == veloc_mir::Type::BOOL) {
-        return 0;
-    }
-    match ty.element_bits() {
-        Some(bits @ 1..=64) => u64::MAX >> (64 - bits),
-        _ => 0,
-    }
+    super::integer_mask(f.dfg().value_type(value)).unwrap_or(0)
 }
 
 pub fn constant(f: &FuncBody, value: Value) -> Option<u64> {

@@ -29,8 +29,7 @@ impl FunctionPass for DcePass {
         let live = Liveness::compute(func, decls);
         let dead: Vec<_> = func
             .layout()
-            .block_order()
-            .flat_map(|block| func.layout().block_insts(block))
+            .insts()
             .filter(|&inst| !live.instructions[inst])
             .collect();
         if config.is_debug_enabled(DCE) {

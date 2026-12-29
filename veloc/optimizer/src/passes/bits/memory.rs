@@ -1,6 +1,6 @@
 //! Narrow read/modify/write updates when the omitted bytes are unchanged.
 use super::{constant, width_mask};
-use crate::analysis::value::ValueQuery;
+use crate::analysis::value::{ValueQuery, integer_mask, integer_width};
 use veloc_mir::{FuncBody, FuncDecls, Inst, InstView, Opcode, Type, Value};
 
 /// Strip casts that retain the requested low bits.
@@ -11,10 +11,7 @@ fn low_bits(f: &FuncBody, mut value: Value, bits: u32) -> Value {
             arg,
             ..
         } = f.dfg().inst(inst)
-            && f.dfg()
-                .value_type(arg)
-                .element_bits()
-                .is_some_and(|n| n >= bits)
+            && integer_width(f.dfg().value_type(arg)).is_some_and(|n| n >= bits)
         {
             value = arg;
         } else {
@@ -30,14 +27,10 @@ pub(super) struct NarrowStore {
     ty: Type,
 }
 
-pub(super) fn narrow_stores(
-    mut query: ValueQuery<'_>,
-    decls: &FuncDecls,
-    insts: &[Inst],
-) -> Vec<NarrowStore> {
+pub(super) fn narrow_stores(mut query: ValueQuery<'_>, decls: &FuncDecls) -> Vec<NarrowStore> {
     let f = query.function();
     let mut edits = Vec::new();
-    for &store in insts {
+    for store in f.layout().insts() {
         let store_view = f.dfg().inst(store);
         let InstView::Store {
             ptr,
@@ -55,7 +48,7 @@ pub(super) fn narrow_stores(
         if width <= 0xff {
             continue;
         }
-        let bits = f.dfg().value_type(value).element_bits().unwrap();
+        let bits = integer_width(f.dfg().value_type(value)).unwrap();
         let root = low_bits(f, value, bits);
         let Some(root) = f.dfg().value_inst(root) else {
             continue;
@@ -127,7 +120,7 @@ pub(super) fn narrow_stores(
                 continue;
             }
             let narrow = [Type::I8, Type::I16, Type::I32].into_iter().find(|&ty| {
-                let low = u64::MAX >> (64 - ty.element_bits().unwrap());
+                let low = integer_mask(ty).unwrap();
                 let high = width & !low;
                 low < width
                     && mask & width == high
@@ -175,8 +168,8 @@ impl NarrowStore {
 /// Reading an aligned byte slice at the original load's position avoids a
 /// wider read followed by shifts. Other users retain the original read.
 fn extract_load(f: &mut FuncBody, value: Value, ty: Type) -> Option<Value> {
-    let bits = ty.element_bits()?;
-    let mask = u64::MAX >> (64 - bits);
+    let bits = integer_width(ty)?;
+    let mask = integer_mask(ty)?;
     let mut value = low_bits(f, value, bits);
     if let Some(inst) = f.dfg().value_inst(value)
         && let InstView::Binary {
@@ -201,12 +194,12 @@ fn extract_load(f: &mut FuncBody, value: Value, ty: Type) -> Option<Value> {
         return None;
     };
     let amount =
-        (constant(f, *amount)? % u64::from(f.dfg().value_type(*input).element_bits()?)) as u32;
-    if amount % 8 != 0 {
+        (constant(f, *amount)? % u64::from(integer_width(f.dfg().value_type(*input))?)) as u32;
+    if !amount.is_multiple_of(8) {
         return None;
     }
     let input = low_bits(f, *input, amount + bits);
-    if f.dfg().value_type(input).element_bits()? < amount + bits {
+    if integer_width(f.dfg().value_type(input))? < amount + bits {
         return None;
     }
     let inst = f.dfg().value_inst(input)?;

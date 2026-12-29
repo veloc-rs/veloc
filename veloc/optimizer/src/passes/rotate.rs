@@ -1,10 +1,11 @@
 //! Rotate simple guarded loops without assuming a nonzero trip count.
 //! The first header remains the entry guard. Its values become body/exit
 //! parameters, so the latch can test the next iteration without an extra jump.
+use crate::rewrite::ValueMapper;
 use crate::{AnalysisManager, FunctionPass, OptConfig, PassOutcome, Profile};
 use std::collections::{HashMap, HashSet};
 use veloc_analyzer::graph::{DominatorTree, LoopInfo};
-use veloc_mir::{InstView, Value};
+use veloc_mir::InstView;
 
 pub struct RotatePass;
 impl FunctionPass for RotatePass {
@@ -119,30 +120,9 @@ impl FunctionPass for RotatePass {
             let InstView::Jump { dest } = f.dfg().inst(latch_end) else {
                 unreachable!()
             };
-            let mut next: HashMap<Value, Value> = f
-                .dfg()
-                .block_params(header)
-                .iter()
-                .copied()
-                .zip(dest.args.iter().copied())
-                .collect();
+            let mut next = ValueMapper::for_edge(f, dest);
             for &inst in computations {
-                let args: Vec<_> = f
-                    .dfg()
-                    .operands(inst)
-                    .iter()
-                    .map(|v| next.get(v).copied().unwrap_or(*v))
-                    .collect();
-                let old = f.dfg().inst_results(inst).to_vec();
-                let types: Vec<_> = old.iter().map(|&v| f.dfg().value_type(v)).collect();
-                let new = f.edit().insert_before(
-                    latch_end,
-                    |w| w.copy_with_operands(inst, &args),
-                    &types,
-                );
-                for (old, &new) in old.into_iter().zip(f.dfg().inst_results(new)) {
-                    next.insert(old, new);
-                }
+                next.clone_before(f, inst, latch_end);
             }
             f.edit().rewrite_edges(branch, |_, _, edge| {
                 let mut dest = edge.into_owned();
@@ -151,14 +131,11 @@ impl FunctionPass for RotatePass {
             });
             let remap = |mut edge: veloc_mir::SuccessorData| {
                 edge.args.extend_from_slice(&carried);
-                for arg in &mut edge.args {
-                    *arg = next.get(arg).copied().unwrap_or(*arg);
-                }
-                edge
+                next.map_successor(edge)
             };
             let next_yes = remap(yes);
             let next_no = remap(no);
-            let condition = next.get(&condition).copied().unwrap_or(condition);
+            let condition = next.resolve(condition);
             f.edit().replace_inst(latch_end, |w| {
                 w.br(condition, next_yes.as_view(), next_no.as_view())
             });

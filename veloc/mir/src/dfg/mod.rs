@@ -71,6 +71,10 @@ impl DataFlowGraph {
         self.inst_results[inst].as_slice(&self.value_list_pool)
     }
 
+    pub fn result_types(&self, inst: Inst) -> impl ExactSizeIterator<Item = Type> + '_ {
+        self.inst_results(inst).iter().map(|&v| self.value_type(v))
+    }
+
     /// 获取指令的第一个结果值（如果存在）
     pub fn first_result(&self, inst: Inst) -> Option<Value> {
         self.inst_results(inst).first().copied()

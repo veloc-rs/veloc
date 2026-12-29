@@ -4,6 +4,9 @@ extern crate alloc;
 
 pub mod graph;
 
+mod worklist;
+pub use worklist::EntityWorklist;
+
 mod pool;
 pub use pool::{Pool, PoolId};
 

@@ -1,6 +1,9 @@
 //! Shared folding, expression plans and directed instruction rewrites.
 //! Spec supplies semantics and rules; callers own analysis state and decide
 //! when to apply the returned results.
+mod mapper;
+pub(crate) use mapper::ValueMapper;
+
 use crate::passes::expression::{ExprValue, Expressions};
 use smallvec::SmallVec;
 use veloc_mir::{Block, FuncBody, Inst, InstFields, Opcode, ScalarConst, Type, Value};
@@ -80,11 +83,7 @@ pub(crate) fn fold_with_args(
     args: &[Value],
     constant: impl FnMut(Value) -> Option<ScalarConst>,
 ) -> Option<SmallVec<[Fold; 2]>> {
-    let results: SmallVec<[Type; 2]> = dfg
-        .inst_results(inst)
-        .iter()
-        .map(|&v| dfg.value_type(v))
-        .collect();
+    let results: SmallVec<[Type; 2]> = dfg.result_types(inst).collect();
     fold(dfg.inst_fields(inst), args, &results, constant)
 }
 

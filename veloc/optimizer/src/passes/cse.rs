@@ -1,6 +1,7 @@
 //! Dominance-scoped commoning after code motion and recurrence construction.
 //! The generated instruction view includes every property in equality/hash.
 use crate::{AnalysisManager, FunctionPass, OptConfig, PassOutcome, Profile};
+use smallvec::SmallVec;
 use std::{
     collections::{HashMap, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
@@ -25,12 +26,7 @@ impl FunctionPass for CsePass {
                 if !view.can_cse() {
                     continue;
                 }
-                let types: Vec<_> = f
-                    .dfg()
-                    .inst_results(inst)
-                    .iter()
-                    .map(|&v| f.dfg().value_type(v))
-                    .collect();
+                let types: SmallVec<[_; 2]> = f.dfg().result_types(inst).collect();
                 let mut hash = DefaultHasher::new();
                 view.hash(&mut hash);
                 types.hash(&mut hash);
@@ -38,11 +34,7 @@ impl FunctionPass for CsePass {
                 let previous = bucket.iter().copied().find(|&old| {
                     dom.dominates(f.layout().inst_block(old).unwrap(), block)
                         && f.dfg().inst(old) == view
-                        && f.dfg()
-                            .inst_results(old)
-                            .iter()
-                            .map(|&v| f.dfg().value_type(v))
-                            .eq(types.iter().copied())
+                        && f.dfg().result_types(old).eq(types.iter().copied())
                 });
                 if let Some(old) = previous {
                     let values = f.dfg().inst_results(old).to_vec();

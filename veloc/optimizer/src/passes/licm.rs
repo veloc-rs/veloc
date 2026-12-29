@@ -3,7 +3,7 @@
 use crate::{AnalysisManager, FunctionPass, OptConfig, PassOutcome, Profile};
 use std::collections::{BTreeMap, BTreeSet};
 use veloc_analyzer::graph::{DominatorTree, LoopInfo};
-use veloc_mir::{Block, ValueDef};
+use veloc_mir::Block;
 
 pub struct LicmPass;
 
@@ -85,22 +85,10 @@ impl FunctionPass for LicmPass {
             loop {
                 let before = candidates.len();
                 candidates.retain(|&inst| {
-                    let invariant =
-                        f.dfg()
-                            .operands(inst)
-                            .iter()
-                            .all(|&v| match f.dfg().value_def(v) {
-                                ValueDef::StackSlot { .. }
-                                | ValueDef::FunctionParam(_)
-                                | ValueDef::Const(_) => true,
-                                ValueDef::BlockParam(b, _) => {
-                                    !members.contains(&b) && dom.dominates(b, preheader)
-                                }
-                                ValueDef::Inst(i) => {
-                                    let b = f.layout().inst_block(i).unwrap();
-                                    !members.contains(&b) && dom.dominates(b, preheader)
-                                }
-                            });
+                    let invariant = f.dfg().operands(inst).iter().all(|&v| {
+                        f.value_block(v)
+                            .is_none_or(|b| !members.contains(&b) && dom.dominates(b, preheader))
+                    });
                     if invariant {
                         f.edit().move_before(inst, anchor);
                         changed += 1;

@@ -2,6 +2,8 @@
 extern crate alloc;
 
 pub mod dataflow;
+mod dominance;
+pub use dominance::Dominance;
 pub mod graph;
 pub mod liveness;
 pub mod stack;

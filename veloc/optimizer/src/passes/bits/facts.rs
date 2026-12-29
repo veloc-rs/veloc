@@ -1,7 +1,7 @@
 //! Monotone known-bit propagation through values, block arguments and calls.
 use super::{KnownBits, constant, width_mask};
 use cranelift_entity::SecondaryMap;
-use std::collections::VecDeque;
+use veloc_collections::EntityWorklist;
 use veloc_mir::{FuncBody, Inst, Value};
 
 pub(super) fn fact(
@@ -20,23 +20,18 @@ pub(super) fn fact(
 
 pub(super) fn known_bits_with_returns(
     f: &FuncBody,
-    insts: &[Inst],
     returns: &SecondaryMap<veloc_mir::FuncId, Vec<KnownBits>>,
 ) -> SecondaryMap<Value, KnownBits> {
     let mut facts = SecondaryMap::<Value, KnownBits>::new();
     let mut incoming = SecondaryMap::<Value, Vec<Value>>::new();
-    for &inst in insts {
+    let mut pending = EntityWorklist::default();
+    for inst in f.layout().insts() {
+        pending.push(inst);
         for (param, arg) in f.dfg().edge_arguments(inst) {
             incoming[param].push(arg);
         }
     }
-    let mut pending: VecDeque<_> = insts.iter().copied().collect();
-    let mut queued = SecondaryMap::<Inst, bool>::new();
-    for &inst in insts {
-        queued[inst] = true;
-    }
-    while let Some(inst) = pending.pop_front() {
-        queued[inst] = false;
+    while let Some(inst) = pending.pop() {
         if f.dfg().opcode(inst).is_terminator() {
             // The meet already includes every incoming argument, even for parallel edges.
             let block = f.layout().inst_block(inst).unwrap();
@@ -55,13 +50,13 @@ pub(super) fn known_bits_with_returns(
                         known.zero &= input.zero;
                         known.one &= input.one;
                     }
-                    update_fact(f, param, known, &mut facts, &mut pending, &mut queued);
+                    update_fact(f, param, known, &mut facts, &mut pending);
                 }
             }
         }
         if let veloc_mir::InstView::Call { func_id, .. } = f.dfg().inst(inst) {
             for (&result, &known) in f.dfg().inst_results(inst).iter().zip(&returns[func_id]) {
-                update_fact(f, result, known, &mut facts, &mut pending, &mut queued);
+                update_fact(f, result, known, &mut facts, &mut pending);
             }
             continue;
         }
@@ -69,7 +64,7 @@ pub(super) fn known_bits_with_returns(
             continue;
         };
         if let Some(known) = KnownBits::evaluate(f, inst, result, |v| fact(f, &facts, v)) {
-            update_fact(f, result, known, &mut facts, &mut pending, &mut queued);
+            update_fact(f, result, known, &mut facts, &mut pending);
         }
     }
     facts
@@ -80,18 +75,11 @@ fn update_fact(
     value: Value,
     known: KnownBits,
     facts: &mut SecondaryMap<Value, KnownBits>,
-    pending: &mut VecDeque<Inst>,
-    queued: &mut SecondaryMap<Inst, bool>,
+    pending: &mut EntityWorklist<Inst>,
 ) {
     if known == facts[value] {
         return;
     }
     facts[value] = known;
-    for user in f.dfg().uses(value) {
-        let user = user.inst();
-        if !queued[user] {
-            queued[user] = true;
-            pending.push_back(user);
-        }
-    }
+    pending.extend(f.dfg().uses(value).map(|site| site.inst()));
 }

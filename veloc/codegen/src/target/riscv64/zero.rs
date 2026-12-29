@@ -14,11 +14,7 @@ impl FunctionPass for ZeroOperands {
         FunctionStage::Selected
     }
     fn run(&self, cx: &mut FunctionSession<'_>) -> crate::Result<()> {
-        let insts: Vec<_> = cx
-            .function()
-            .blocks()
-            .flat_map(|b| cx.function().block_insts(b))
-            .collect();
+        let insts: Vec<_> = cx.function().layout().insts().collect();
         let mut zeros = HashSet::new();
         let mut definitions = Vec::new();
         for &inst in &insts {

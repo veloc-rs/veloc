@@ -3,12 +3,13 @@
 mod ssa;
 mod trace;
 
-use super::BlockWorklist;
 use crate::analysis::value::{Fact, unique_successor};
+use crate::rewrite::ValueMapper;
 use crate::{AnalysisManager, FunctionPass, OptConfig, PassOutcome, Profile, rewrite};
 use hashbrown::{HashMap, HashSet};
 use smallvec::SmallVec;
-use veloc_mir::{Block, EdgeEdit, FuncBody, Inst, InstView, Value, ValueDef};
+use veloc_collections::EntityWorklist;
+use veloc_mir::{Block, EdgeEdit, FuncBody, Inst, InstView, Value};
 
 pub struct ThreadingPass;
 
@@ -111,7 +112,7 @@ impl FunctionPass for ThreadingPass {
             }
         }
         let original: HashSet<_> = f.layout().block_order().collect();
-        let mut work = BlockWorklist::new(f.layout().block_order());
+        let mut work: EntityWorklist<_> = f.layout().block_order().collect();
         let mut versions = HashMap::<Version, Block>::new();
         let mut clones = 0;
         let mut folded = 0;
@@ -188,42 +189,33 @@ fn duplicate(
 ) -> (Block, u64) {
     let block = f.edit().create_block();
     f.edit().append_block(block);
-    let constants: HashMap<_, _> = version.constants.iter().copied().collect();
-    let mut values = HashMap::new();
+    let mut values = ValueMapper::default();
     for &param in params {
         let ty = f.dfg().value_type(param);
         let new = f.edit().append_block_param(block, ty);
-        values.insert(param, constants.get(&param).copied().unwrap_or(new));
+        values.bind(param, new);
+    }
+    for &(param, constant) in &version.constants {
+        values.bind(param, constant);
     }
     let mut branches = 0;
     for &inst in insts {
-        let args: Vec<_> = f
-            .dfg()
-            .operands(inst)
-            .iter()
-            .map(|v| {
-                values.get(v).copied().unwrap_or_else(|| {
-                    debug_assert!(matches!(
-                        f.dfg().value_def(*v),
-                        ValueDef::Const(_)
-                            | ValueDef::StackSlot { .. }
-                            | ValueDef::FunctionParam(_)
-                    ));
-                    *v
-                })
-            })
-            .collect();
-        let results = f.dfg().inst_results(inst).to_vec();
-        let types: Vec<_> = results.iter().map(|&v| f.dfg().value_type(v)).collect();
-        if let Some(folds) = rewrite::fold(f.dfg().inst_fields(inst), &args, &types, |v| {
-            f.dfg().as_scalar_const(v)
-        }) {
-            for (&old, fold) in results.iter().zip(folds) {
+        let args = values.map_operands(f, inst);
+        debug_assert!(
+            args.iter()
+                .all(|&v| f.value_block(v).is_none_or(|b| b == block))
+        );
+        if rewrite::can_fold(f.dfg().opcode(inst))
+            && let Some(folds) =
+                rewrite::fold_with_args(f.dfg(), inst, &args, |v| f.dfg().as_scalar_const(v))
+        {
+            for (i, fold) in folds.into_iter().enumerate() {
+                let old = f.dfg().inst_results(inst)[i];
                 let new = match fold {
                     rewrite::Fold::Operand(i) => args[i],
                     rewrite::Fold::Constant(c) => f.edit().constant(c.into()),
                 };
-                values.insert(old, new);
+                values.bind(old, new);
             }
             continue;
         }
@@ -231,23 +223,15 @@ fn duplicate(
         if matches!(view, InstView::Br { .. } | InstView::BrTable { .. })
             && let Some(index) = unique_successor(view, |v| {
                 f.dfg()
-                    .as_scalar_const(values.get(&v).copied().unwrap_or(v))
+                    .as_scalar_const(values.resolve(v))
                     .map_or(Fact::Varying, Fact::Constant)
             })
         {
-            let mut dest = view.successors().nth(index).unwrap().into_owned();
-            for arg in &mut dest.args {
-                *arg = values.get(arg).copied().unwrap_or(*arg);
-            }
+            let dest = values.map_successor(view.successors().nth(index).unwrap().into_owned());
             f.edit().append_inst(block, |w| w.jump(dest.as_view()), &[]);
             branches += 1;
         } else {
-            let new = f
-                .edit()
-                .append_inst(block, |w| w.copy_with_operands(inst, &args), &types);
-            for (&old, &new) in results.iter().zip(f.dfg().inst_results(new)) {
-                values.insert(old, new);
-            }
+            values.clone_into(f, inst, block, &args);
         }
     }
     (block, branches)

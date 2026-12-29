@@ -71,15 +71,13 @@ impl<'q, 'f> PathFacts<'q, 'f> {
 
     pub fn refine(&mut self, value: Value, allowed: IntRange) -> bool {
         let value = self.resolve(value);
-        let fact = self.fact(value);
-        let Some(current) = fact.range(allowed.ty) else {
-            return true;
-        };
-        let range = current.intersect(&allowed);
-        if range.is_empty() {
+        let current = self.fact(value);
+        let Some(refined) = current.refine(allowed) else {
             return false;
+        };
+        if refined != current {
+            self.record(value, refined);
         }
-        self.record(value, Fact::integer(range, fact.bits()));
         true
     }
 

@@ -581,8 +581,7 @@ block1():
         let f = module.body_mut(veloc_mir::FuncId(0)).unwrap();
         let load = f
             .layout()
-            .block_order()
-            .flat_map(|b| f.layout().block_insts(b))
+            .insts()
             .find(|&i| f.dfg().inst(i).opcode() == Op::Load)
             .unwrap();
         let load_block = f.layout().inst_block(load);
@@ -635,7 +634,7 @@ block1():
                 .unwrap();
             let max = graph.literal(
                 &mut ir,
-                ScalarConst::from_bits(ty, u64::MAX >> (64 - ty.element_bits().unwrap())).unwrap(),
+                ScalarConst::from_bits_truncate(ty, u64::MAX).unwrap(),
             );
             let one = graph.literal(&mut ir, ScalarConst::from_bits(ty, 1).unwrap());
             let left = graph

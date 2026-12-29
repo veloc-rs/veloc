@@ -2,6 +2,7 @@
 //! Recursion and stack allocation retain calls. Cloning uses the MIR schema,
 //! keeping control edges, instruction properties and value mappings together.
 use crate::{ModulePass, OptConfig, PassOutcome, Profile};
+use smallvec::SmallVec;
 use std::collections::{HashMap, HashSet};
 use veloc_analyzer::{Dominators, graph::LoopInfo};
 use veloc_mir::{Block, FuncBody, FuncId, Inst, InstView, Module, Opcode, Successor};
@@ -53,11 +54,7 @@ impl ModulePass for DevirtualizePass {
         let decls = module.decls().clone();
         let mut changed = 0;
         for (_, body) in module.bodies_mut() {
-            let insts: Vec<_> = body
-                .layout()
-                .block_order()
-                .flat_map(|b| body.layout().block_insts(b))
-                .collect();
+            let insts: Vec<_> = body.layout().insts().collect();
             for inst in insts {
                 let InstView::CallIndirect { ptr, args, sig_id } = body.dfg().inst(inst) else {
                     continue;
@@ -83,8 +80,7 @@ impl ModulePass for DevirtualizePass {
 
 fn calls(body: &FuncBody) -> Vec<(Inst, FuncId)> {
     body.layout()
-        .block_order()
-        .flat_map(|b| body.layout().block_insts(b))
+        .insts()
         .filter_map(|i| {
             if let InstView::Call { func_id, .. } = body.dfg().inst(i) {
                 Some((i, func_id))
@@ -373,12 +369,7 @@ pub(super) fn inline(target: &mut FuncBody, call: Inst, source: &FuncBody) {
                     &[],
                 );
             } else {
-                let types: Vec<_> = source
-                    .dfg()
-                    .inst_results(inst)
-                    .iter()
-                    .map(|&v| source.dfg().value_type(v))
-                    .collect();
+                let types: SmallVec<[_; 2]> = source.dfg().result_types(inst).collect();
                 let new = target.edit().append_inst(
                     blocks[&block],
                     |w| w.import(view, &operands, |b| blocks[&b]),

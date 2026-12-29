@@ -89,12 +89,7 @@ impl<'a> ValueQuery<'a> {
         {
             return fact;
         }
-        let local = match self.f.dfg().value_def(value) {
-            ValueDef::Inst(def) => self.f.layout().inst_block(def) == Some(block),
-            ValueDef::BlockParam(b, _) => b == block,
-            _ => false,
-        };
-        if local {
+        if self.f.value_block(value) == Some(block) {
             return global;
         }
         let (f, facts) = (self.f, self.facts);

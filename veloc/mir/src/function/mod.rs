@@ -1,7 +1,7 @@
 //! Functions, block layout and structural editing.
 
 use crate::dfg::DataFlowGraph;
-use crate::{Block, Inst, Linkage, SigId, Successor, Value};
+use crate::{Block, Inst, Linkage, SigId, Successor, Value, ValueDef};
 use alloc::string::String;
 
 mod edit;
@@ -103,6 +103,16 @@ impl FuncBody {
     }
     pub fn cfg(&self) -> &ControlFlowGraph {
         &self.cfg
+    }
+
+    /// Block containing the definition, if attached. Function inputs, constants
+    /// and stack slots have no defining block.
+    pub fn value_block(&self, value: Value) -> Option<Block> {
+        match self.dfg.value_def(value) {
+            ValueDef::Inst(inst) => self.layout.inst_block(inst),
+            ValueDef::BlockParam(block, _) => Some(block),
+            ValueDef::FunctionParam(_) | ValueDef::StackSlot { .. } | ValueDef::Const(_) => None,
+        }
     }
 
     /// Last instruction of a complete MIR block.

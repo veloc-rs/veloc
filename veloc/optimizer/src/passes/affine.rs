@@ -110,11 +110,7 @@ fn number(word: &Word) -> Option<u64> {
         .try_fold(0, |n, (i, b)| Some(n | ((b.constant()? as u64) << i)))
 }
 fn width(ty: Type) -> Option<usize> {
-    (ty.is_integer() || ty == Type::BOOL)
-        .then(|| ty.element_bits())
-        .flatten()
-        .filter(|&bits| bits <= 64)
-        .map(|bits| bits as usize)
+    crate::analysis::value::integer_width(ty).map(|n| n as usize)
 }
 fn select(cond: &Bit, yes: &Word, no: &Word) -> Option<Word> {
     if yes.len() != no.len() {

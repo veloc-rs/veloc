@@ -53,9 +53,28 @@ impl Fact {
         }
     }
 
+    /// Narrow an integer fact without losing known bits. None denotes a
+    /// contradiction. Pending or unsupported values keep their original fact.
+    pub fn refine(self, allowed: IntRange) -> Option<Self> {
+        let Some(current) = self.range(allowed.ty) else {
+            return Some(self);
+        };
+        debug_assert_eq!(current.ty, allowed.ty);
+        let range = current.intersect(&allowed);
+        if range == current {
+            return Some(self);
+        }
+        Self::try_integer(range, self.bits())
+    }
+
     /// Intersect the interval with the bounds implied by the bits. Conversely,
     /// the common high bits of both unsigned bounds hold throughout the range.
-    pub(super) fn integer(mut range: IntRange, mut bits: KnownBits) -> Self {
+    pub(super) fn integer(range: IntRange, bits: KnownBits) -> Self {
+        // A contradictory speculative edge must not produce an SSA constant.
+        Self::try_integer(range, bits).unwrap_or(Self::Varying)
+    }
+
+    fn try_integer(mut range: IntRange, mut bits: KnownBits) -> Option<Self> {
         let mask = range.mask();
         bits.zero &= mask;
         bits.one &= mask;
@@ -63,26 +82,21 @@ impl Fact {
             let bounds = IntRange::inclusive(range.ty, bits.one, mask & !bits.zero);
             range = range.intersect(&bounds);
         }
-        // A speculative edge may carry incompatible facts. Never turn an
-        // empty intersection into an SSA constant or a pending definition.
         if range.is_empty() {
-            return Self::Varying;
+            return None;
         }
         if let Some(c) = range.singleton() {
-            return Self::Constant(c);
+            return bits.allows(c.to_bits()).then_some(Self::Constant(c));
         }
         if range.is_full() && bits == KnownBits::default() {
-            return Self::Varying;
+            return Some(Self::Varying);
         }
         let (lo, hi) = (range.unsigned_min(), range.unsigned_max());
         let differing = u64::MAX.checked_shr((lo ^ hi).leading_zeros()).unwrap_or(0);
         let common = mask & !differing;
         bits.zero |= !lo & common;
         bits.one |= lo & common;
-        if bits.zero & bits.one != 0 {
-            return Self::Varying;
-        }
-        Self::Integer { range, bits }
+        (bits.zero & bits.one == 0).then_some(Self::Integer { range, bits })
     }
 
     pub fn bits(self) -> KnownBits {
@@ -90,11 +104,11 @@ impl Fact {
             Self::Integer { bits, .. } => bits,
             Self::Constant(c) => {
                 let one = c.to_bits();
-                let mask = u64::MAX >> (64 - c.ty().element_bits().unwrap());
-                KnownBits {
-                    zero: !one & mask,
-                    one,
-                }
+                // Floating-point constants also expose their exact bit pattern.
+                let zero = ScalarConst::from_bits_truncate(c.ty(), !one)
+                    .unwrap()
+                    .to_bits();
+                KnownBits { zero, one }
             }
             _ => KnownBits::default(),
         }
@@ -137,5 +151,49 @@ impl Fact {
             Self::Unknown => Self::Unknown,
             Self::Varying | Self::Integer { .. } => yes.join(no),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{integer_mask, integer_width};
+    use super::*;
+
+    #[test]
+    fn integer_domains_exclude_vectors_pointers_and_floats() {
+        for (ty, width) in [
+            (Type::BOOL, 1),
+            (Type::I8, 8),
+            (Type::I16, 16),
+            (Type::I32, 32),
+            (Type::I64, 64),
+        ] {
+            assert_eq!(integer_width(ty), Some(width));
+            assert_eq!(integer_mask(ty), Some(((1u128 << width) - 1) as u64));
+        }
+        for ty in [Type::I32X4, Type::PTR, Type::F32] {
+            assert_eq!(integer_width(ty), None);
+            assert_eq!(integer_mask(ty), None);
+        }
+    }
+
+    #[test]
+    fn narrowing_distinguishes_unknown_from_contradiction() {
+        let range = |lo, hi| IntRange::inclusive(Type::I8, lo, hi);
+        let even = Fact::integer(range(0, 14), KnownBits { zero: 1, one: 0 });
+        assert!(Fact::Unknown.refine(range(0, 3)) == Some(Fact::Unknown));
+        let small = even.refine(range(0, 7)).unwrap();
+        assert_eq!(small.bits().zero, 0xf9);
+        assert!(small.refine(range(8, 9)).is_none());
+        assert!(small.refine(range(3, 3)).is_none());
+        assert_eq!(
+            small
+                .refine(range(4, 4))
+                .unwrap()
+                .constant()
+                .unwrap()
+                .to_bits(),
+            4
+        );
     }
 }
