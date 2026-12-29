@@ -57,24 +57,24 @@ fn simplify(query: &mut ValueQuery<'_>, inst: Inst) -> Option<Edit> {
             ..
         } => {
             return query
-                .is_non_negative_at(arg, inst)
+                .at(arg, inst)
+                .is_non_negative()
                 .then_some(Edit::ZeroExtend);
         }
         InstView::Binary { opcode, args, .. } => (opcode, *args),
         _ => return None,
     };
     match opcode {
-        IShrS if query.is_non_negative_at(lhs, inst) => Some(Edit::Binary(IShrU, None)),
-        IDivS | IRemS
-            if query.is_non_negative_at(lhs, inst)
-                && query.is_non_negative_at(rhs, inst)
-                && query.is_non_zero_at(rhs, inst) =>
-        {
+        IShrS if query.at(lhs, inst).is_non_negative() => Some(Edit::Binary(IShrU, None)),
+        IDivS | IRemS if query.at(lhs, inst).is_non_negative() => {
+            let divisor = query.at(rhs, inst);
+            if !divisor.is_non_negative() || !divisor.is_non_zero() {
+                return None;
+            }
             let divide = opcode == IDivS;
-            if let Some(c) = query.fact_at(rhs, inst).constant()
-                && c.to_bits().is_power_of_two()
+            if let Some(d) = divisor.constant().map(|c| c.to_bits())
+                && d.is_power_of_two()
             {
-                let d = c.to_bits();
                 return Some(if divide {
                     Edit::Binary(IShrU, Some(d.trailing_zeros().into()))
                 } else {
@@ -84,8 +84,8 @@ fn simplify(query: &mut ValueQuery<'_>, inst: Inst) -> Option<Edit> {
             Some(Edit::Binary(if divide { IDivU } else { IRemU }, None))
         }
         IAddWithOverflow | ISubWithOverflow | IMulWithOverflow => {
-            let a = query.range_at(lhs, inst)?;
-            let b = query.range_at(rhs, inst)?;
+            let a = query.at(lhs, inst).range()?;
+            let b = query.at(rhs, inst).range()?;
             if a.signed_overflow(opcode, &b)? {
                 return None;
             }

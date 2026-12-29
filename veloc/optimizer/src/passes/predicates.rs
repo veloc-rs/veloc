@@ -93,7 +93,7 @@ fn collect(query: ValueQuery<'_>, dom: &Dominators) -> Vec<OperandEdit> {
                     continue;
                 }
                 let new = facts.resolve(value);
-                let constant = facts.fact(new).constant();
+                let constant = facts.get(new).constant();
                 if value != new || constant.is_some() {
                     edits.push(OperandEdit {
                         inst,
@@ -110,7 +110,7 @@ fn collect(query: ValueQuery<'_>, dom: &Dominators) -> Vec<OperandEdit> {
                 facts.bind_constant(results[0], truth.into());
                 continue;
             }
-            let inferred = evaluate(f, inst, |v| facts.fact(v));
+            let inferred = evaluate(f, inst, |v| facts.get(v).fact());
             for (&result, fact) in results.iter().zip(inferred) {
                 match fact {
                     Fact::Constant(c) => facts.bind_constant(result, c),

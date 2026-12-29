@@ -1,4 +1,4 @@
-use veloc_mir::{Block, FuncId, Inst, ModuleParser, Value};
+use veloc_mir::{Block, FuncId, Inst, ModuleParser, Type, Value};
 use veloc_optimizer::{
     AnalysisManager,
     analysis::value::{Fact, ValueQuery, unique_successor},
@@ -98,18 +98,51 @@ fn edge_constraints_do_not_leak_between_siblings() {
     let mut am = AnalysisManager::new(body, &decls);
     let mut query = am.values();
     let f = query.function();
+    let x = Value(0);
+    let global = query.get(x);
+    assert_eq!(global.ty(), Type::I32);
     for (block, lo, hi) in [(1, 0, 99), (2, 100, u32::MAX as u64), (1, 0, 99)] {
-        let fact = query.fact_at(Value(0), f.terminator(Block(block)));
-        let range = fact.range(veloc_mir::Type::I32).unwrap();
+        let info = query.at(x, f.terminator(Block(block)));
+        let range = info.range().unwrap();
         assert_eq!((range.unsigned_min(), range.unsigned_max()), (lo, hi));
+        assert_eq!(info.is_non_negative(), block == 1);
+        assert_eq!(info.is_non_zero(), block == 2);
     }
-    assert!(
-        query
-            .fact(Value(0))
-            .range(veloc_mir::Type::I32)
-            .unwrap()
-            .is_full()
-    );
+    assert!(global.range().unwrap().is_full());
+    assert!(query.get(x).range().unwrap().is_full());
+}
+
+#[test]
+fn parallel_table_edges_have_distinct_value_info() {
+    let mut module = ModuleParser::new()
+        .parse(
+            "local function dispatch(x: i32) -> i32
+             block0():
+               br-table x, [block1(), block1(), block1(), block1()], block1()
+             block1():
+               return x",
+        )
+        .unwrap();
+    module.validate().unwrap();
+    let body = module.body_mut(FuncId(0)).unwrap();
+    let decls = Default::default();
+    let mut am = AnalysisManager::new(body, &decls);
+    let mut query = am.values();
+    let f = query.function();
+    let x = Value(0);
+    for (edge, _) in f.outgoing_edges(Block(0)) {
+        let info = query.on_edge(x, edge);
+        let index = u64::from(edge.index);
+        assert_eq!(
+            info.constant().map(|c| c.to_bits()),
+            (index < 4).then_some(index)
+        );
+        assert_eq!(info.is_power_of_two(), matches!(index, 1 | 2));
+        assert_eq!(info.is_non_zero(), index != 0);
+    }
+    let merged = query.at(x, f.terminator(Block(1)));
+    assert!(merged.range().unwrap().is_full());
+    assert!(!merged.is_power_of_two());
 }
 
 #[test]
@@ -136,7 +169,7 @@ fn narrowing_preserves_known_bits_on_block_arguments() {
     assert_eq!(active_edges(&query, term), [0, 2]);
     let view = query.function().dfg().inst(term);
     // Both live cases target block2, but they are distinct occurrences.
-    assert_eq!(unique_successor(view, |v| query.fact(v)), None);
+    assert_eq!(unique_successor(view, |v| query.get(v).fact()), None);
 }
 
 #[test]
@@ -161,7 +194,7 @@ fn unique_successor_matches_executable_table_positions() {
     let query = am.values();
     let view = query.function().dfg().inst(term);
     assert_eq!(active_edges(&query, term), [2]);
-    assert_eq!(unique_successor(view, |v| query.fact(v)), Some(2));
+    assert_eq!(unique_successor(view, |v| query.get(v).fact()), Some(2));
     assert_eq!(unique_successor(view, |_| Fact::Unknown), None);
     assert_eq!(unique_successor(view, |_| Fact::Varying), None);
     assert_eq!(
@@ -203,7 +236,7 @@ fn value_queries_share_one_solve_until_mutation() {
     let result = am.function().dfg().first_result(add).unwrap();
     let two = am.function().dfg().operands(add)[0];
     let value =
-        |am: &mut AnalysisManager<'_>| am.values().fact(result).constant().unwrap().to_bits();
+        |am: &mut AnalysisManager<'_>| am.values().get(result).constant().unwrap().to_bits();
 
     assert_eq!(value(&mut am), 5);
     let first = evaluations();
@@ -243,12 +276,12 @@ fn loop_revisits_both_results_without_waking_dead_users() {
     // The first iteration overflows. The backedge then changes both results.
     assert_eq!(active_edges(&query, f.terminator(Block(1))), [0, 1]);
     for &result in f.dfg().inst_results(add) {
-        assert!(matches!(query.fact(result), Fact::Varying));
+        assert!(matches!(query.get(result).fact(), Fact::Varying));
     }
     let dead = f.layout().first_inst(Block(3)).unwrap();
     assert!(!query.is_executable(Block(3)));
     assert!(matches!(
-        query.fact(f.dfg().first_result(dead).unwrap()),
+        query.get(f.dfg().first_result(dead).unwrap()).fact(),
         Fact::Unknown
     ));
 }
@@ -321,15 +354,15 @@ fn checked_arithmetic_infers_wrapped_values_and_flags_independently() {
     let f = query.function();
     let args = f.dfg().operands(f.terminator(Block(0)));
     let bounds = |value| {
-        let range = query.fact(value).range(veloc_mir::Type::I8).unwrap();
+        let range = query.get(value).range().unwrap();
         (range.unsigned_min(), range.unsigned_max())
     };
     assert_eq!(bounds(args[0]), (8, 15));
-    assert_eq!(query.fact(args[1]).constant(), Some(false.into()));
+    assert_eq!(query.get(args[1]).constant(), Some(false.into()));
     assert_eq!(bounds(args[2]), (128, 135));
-    assert_eq!(query.fact(args[3]).constant(), Some(true.into()));
+    assert_eq!(query.get(args[3]).constant(), Some(true.into()));
     assert_eq!(bounds(args[4]), (0, 224));
-    assert!(matches!(query.fact(args[5]), Fact::Varying));
+    assert!(matches!(query.get(args[5]).fact(), Fact::Varying));
 }
 
 #[test]
@@ -355,7 +388,7 @@ fn shifts_use_only_the_significant_bits_of_inferred_counts() {
     let query = am.values();
     let f = query.function();
     let args = f.dfg().operands(f.terminator(Block(1)));
-    assert_eq!(query.fact(args[0]).bits().zero, 7);
-    assert_eq!(query.fact(args[1]).bits().zero, 0xe000_0000);
-    assert!(matches!(query.fact(args[2]), Fact::Varying));
+    assert_eq!(query.get(args[0]).known_bits().zero, 7);
+    assert_eq!(query.get(args[1]).known_bits().zero, 0xe000_0000);
+    assert!(matches!(query.get(args[2]).fact(), Fact::Varying));
 }

@@ -165,7 +165,7 @@ fn known_edits(mut query: ValueQuery<'_>) -> Vec<(Inst, Edit)> {
             continue;
         }
         for inst in f.layout().block_insts(block).rev() {
-            if let Some(edit) = conversion(f, inst, |v| query.known_bits_at(v, inst)) {
+            if let Some(edit) = conversion(f, inst, |v| query.at(v, inst).known_bits()) {
                 edits.push((inst, edit));
                 continue;
             }
@@ -184,8 +184,8 @@ fn known_edits(mut query: ValueQuery<'_>) -> Vec<(Inst, Edit)> {
             let [lhs, rhs] = *f.dfg().operands(inst) else {
                 unreachable!()
             };
-            let a = query.known_bits_at(lhs, inst);
-            let b = query.known_bits_at(rhs, inst);
+            let a = query.at(lhs, inst).known_bits();
+            let b = query.at(rhs, inst).known_bits();
             for (value, a, b) in [(lhs, a, b), (rhs, b, a)] {
                 let unchanged = match opcode {
                     Opcode::IAnd => (a.zero | b.one) & demand == demand,

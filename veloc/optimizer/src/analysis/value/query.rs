@@ -1,5 +1,5 @@
 //! Bounded, demand-driven queries over a converged, immutable snapshot.
-use super::{Fact, KnownBits, ValueFacts, bits::width_mask, evaluate, range::IntRange};
+use super::{Fact, ValueFacts, ValueInfo, evaluate};
 use hashbrown::HashMap;
 use smallvec::SmallVec;
 use veloc_mir::{
@@ -38,12 +38,20 @@ impl<'a> ValueQuery<'a> {
         self.facts.is_edge_executable(self.f, edge)
     }
 
-    pub fn fact(&self, value: Value) -> Fact {
-        self.facts.fact(self.f, value)
+    /// Facts valid at every use of the value.
+    pub fn get(&self, value: Value) -> ValueInfo {
+        ValueInfo::new(self.f, value, self.facts.fact(self.f, value))
     }
 
-    pub fn fact_on_edge(&self, value: Value, edge: EdgeRef) -> Fact {
-        self.facts.fact_on_edge(self.f, value, edge)
+    /// Facts at the use, including constraints from executable incoming edges.
+    pub fn at(&mut self, value: Value, inst: Inst) -> ValueInfo {
+        let fact = self.fact_at(value, inst);
+        ValueInfo::new(self.f, value, fact)
+    }
+
+    /// Facts for a source value on one particular successor occurrence.
+    pub fn on_edge(&self, value: Value, edge: EdgeRef) -> ValueInfo {
+        ValueInfo::new(self.f, value, self.facts.fact_on_edge(self.f, value, edge))
     }
 
     /// Limit total successor visits, including other targets of large tables.
@@ -73,9 +81,9 @@ impl<'a> ValueQuery<'a> {
 
     /// Entry constraints apply to definitions that dominate the block. Values
     /// defined in this block may have another incarnation on a loop backedge.
-    pub fn fact_at(&mut self, value: Value, inst: Inst) -> Fact {
+    fn fact_at(&mut self, value: Value, inst: Inst) -> Fact {
         let block = self.f.layout().inst_block(inst).unwrap();
-        let global = self.fact(value);
+        let global = self.facts.fact(self.f, value);
         if matches!(global, Fact::Constant(_) | Fact::Unknown) {
             return global;
         }
@@ -96,26 +104,6 @@ impl<'a> ValueQuery<'a> {
             .unwrap_or(global);
         self.local.insert(value, result);
         result
-    }
-
-    pub fn range_at(&mut self, value: Value, inst: Inst) -> Option<IntRange> {
-        self.fact_at(value, inst)
-            .range(self.f.dfg().value_type(value))
-    }
-
-    pub fn known_bits_at(&mut self, value: Value, inst: Inst) -> KnownBits {
-        self.fact_at(value, inst).bits()
-    }
-
-    pub fn is_non_negative_at(&mut self, value: Value, inst: Inst) -> bool {
-        let mask = width_mask(self.f, value);
-        mask != 0 && self.known_bits_at(value, inst).zero & ((mask >> 1) + 1) != 0
-    }
-
-    pub fn is_non_zero_at(&mut self, value: Value, inst: Inst) -> bool {
-        let fact = self.fact_at(value, inst);
-        fact.range(self.f.dfg().value_type(value))
-            .is_some_and(|r| !r.contains(0) || fact.bits().one != 0)
     }
 
     /// Evaluate an operation on each coherent tuple of block arguments.

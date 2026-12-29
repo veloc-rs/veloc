@@ -124,7 +124,7 @@ pub(super) fn narrow_stores(mut query: ValueQuery<'_>, decls: &FuncDecls) -> Vec
                 let high = width & !low;
                 low < width
                     && mask & width == high
-                    && query.known_bits_at(updated, store).zero & high == high
+                    && query.at(updated, store).known_bits().zero & high == high
             });
             let Some(ty) = narrow else { continue };
             edits.push(NarrowStore {

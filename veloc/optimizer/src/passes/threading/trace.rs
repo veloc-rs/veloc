@@ -67,7 +67,7 @@ pub(super) fn collect(query: &ValueQuery<'_>, decls: &FuncDecls) -> Vec<Redirect
             let mut target = current.into_owned();
             for (i, arg) in target.args.iter_mut().enumerate() {
                 *arg = facts.resolve(*arg);
-                if let Some(c) = facts.fact(*arg).constant() {
+                if let Some(c) = facts.get(*arg).constant() {
                     constants.push((edits.len(), i, c));
                 }
             }
@@ -117,13 +117,13 @@ fn step<'a>(
         }
     }
 
-    let index = unique_successor(term, |v| facts.fact(v))?;
+    let index = unique_successor(term, |v| facts.get(v).fact())?;
     let dest = term.successors().nth(index)?;
     // A skipped definition may only reach the chosen edge via a replacement.
     for &arg in dest.args {
         let value = facts.resolve(arg);
         if dfg.value_inst(value).and_then(|i| f.layout().inst_block(i)) == Some(block)
-            && facts.fact(value).constant().is_none()
+            && facts.get(value).constant().is_none()
         {
             return None;
         }
@@ -144,12 +144,9 @@ fn fold_or_skip(
         facts.bind_constant(dfg.first_result(inst).unwrap(), truth.into());
         return true;
     }
-    let Some(folds) = rewrite::fold_with(
-        dfg,
-        inst,
-        |v| facts.resolve(v),
-        |v| facts.fact(v).constant(),
-    ) else {
+    let Some(folds) =
+        rewrite::fold_with(dfg, inst, |v| facts.resolve(v), |v| facts.get(v).constant())
+    else {
         return dfg.inst(inst).can_erase(decls);
     };
     for (&result, fold) in dfg.inst_results(inst).iter().zip(folds) {

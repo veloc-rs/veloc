@@ -1,6 +1,6 @@
 //! Scoped path constraints. Empty intersections reject a path; they are never
 //! published as SCCP's Unknown. Undo records keep sibling paths independent.
-use super::{Fact, ValueQuery, range::IntRange};
+use super::{Fact, ValueInfo, ValueQuery, range::IntRange};
 use alloc::vec::Vec;
 use hashbrown::HashMap;
 use veloc_mir::{EdgeRef, InstView, IntCC, ScalarConst, Value};
@@ -50,12 +50,15 @@ impl<'q, 'f> PathFacts<'q, 'f> {
     }
 
     /// Path refinements shadow the global fixed point until restore().
-    pub fn fact(&self, value: Value) -> Fact {
-        let value = self.resolve(value);
-        self.facts
-            .get(&value)
-            .copied()
-            .unwrap_or_else(|| self.base.fact(value))
+    pub fn get(&self, value: Value) -> ValueInfo {
+        self.get_resolved(self.resolve(value))
+    }
+
+    fn get_resolved(&self, value: Value) -> ValueInfo {
+        match self.facts.get(&value) {
+            Some(&fact) => ValueInfo::new(self.base.function(), value, fact),
+            None => self.base.get(value),
+        }
     }
 
     fn record(&mut self, value: Value, fact: Fact) {
@@ -71,7 +74,7 @@ impl<'q, 'f> PathFacts<'q, 'f> {
 
     pub fn refine(&mut self, value: Value, allowed: IntRange) -> bool {
         let value = self.resolve(value);
-        let current = self.fact(value);
+        let current = self.get_resolved(value).fact();
         let Some(refined) = current.refine(allowed) else {
             return false;
         };
@@ -97,9 +100,8 @@ impl<'q, 'f> PathFacts<'q, 'f> {
                 return Some(answer);
             }
         }
-        let dfg = self.base.function().dfg();
-        let [a, b] = args;
-        self.fact(a).compare(kind, self.fact(b), dfg.value_type(a))
+        let [a, b] = args.map(|v| self.get_resolved(v));
+        a.fact().compare(kind, b.fact(), a.ty())
     }
 
     /// Facts are scoped to an edge occurrence, including parallel table cases.
@@ -116,7 +118,7 @@ impl<'q, 'f> PathFacts<'q, 'f> {
     }
 
     fn assume(&mut self, condition: Value, truth: bool) -> bool {
-        if let Some(c) = self.fact(condition).constant()
+        if let Some(c) = self.get(condition).constant()
             && (c.to_bits() != 0) != truth
         {
             return false;
@@ -135,7 +137,7 @@ impl<'q, 'f> PathFacts<'q, 'f> {
             return false;
         }
         for (value, other, predicate) in [(lhs, rhs, kind), (rhs, lhs, kind.swap())] {
-            if let Some(c) = self.fact(other).constant()
+            if let Some(c) = self.get(other).constant()
                 && let Some(allowed) = IntRange::constraint(predicate, c)
                 && !self.refine(value, allowed)
             {
@@ -152,7 +154,7 @@ impl<'q, 'f> PathFacts<'q, 'f> {
 
     fn bind_equal(&mut self, lhs: Value, rhs: Value) -> bool {
         let dfg = self.base.function().dfg();
-        let [a, b] = [lhs, rhs].map(|v| self.fact(v).range(dfg.value_type(v)));
+        let [a, b] = [lhs, rhs].map(|v| self.get(v).range());
         let common = a.zip(b).map(|(a, b)| a.intersect(&b));
         if common.as_ref().is_some_and(IntRange::is_empty) {
             return false;

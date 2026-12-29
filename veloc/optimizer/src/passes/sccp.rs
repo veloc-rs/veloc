@@ -53,7 +53,7 @@ impl Plan {
             plan.branch(&query, block);
             for &param in dfg.block_params(block) {
                 if !dfg.use_empty(param)
-                    && let Some(c) = query.fact(param).constant()
+                    && let Some(c) = query.get(param).constant()
                 {
                     plan.constants.push((param, c));
                 }
@@ -62,7 +62,7 @@ impl Plan {
                 let results = dfg.inst_results(inst);
                 let mut folded = !results.is_empty();
                 for &value in results {
-                    let constant = query.fact(value).constant().or_else(|| {
+                    let constant = query.get(value).constant().or_else(|| {
                         if results.len() == 1 {
                             query.constant_at(inst)
                         } else {
@@ -109,7 +109,7 @@ impl Plan {
                     .iter()
                     .zip(other.args)
                     .zip(params)
-                    .all(|((&a, &b), &param)| a == b || query.fact(param).constant().is_some())
+                    .all(|((&a, &b), &param)| a == b || query.get(param).constant().is_some())
         }) {
             self.branches.push(first);
         } else if matches!(view, InstView::BrTable { .. }) {
