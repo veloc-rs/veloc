@@ -1,5 +1,6 @@
 //! Integer transfer rules shared by sparse propagation and demanded-bit simplification.
-use veloc_mir::{FuncBody, Inst, Opcode, Value};
+use super::integer_mask;
+use veloc_mir::{FuncBody, Opcode, Type, Value};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct KnownBits {
@@ -8,92 +9,77 @@ pub struct KnownBits {
 }
 
 impl KnownBits {
-    pub fn evaluate(
-        f: &FuncBody,
-        inst: Inst,
-        result: Value,
-        mut bits: impl FnMut(Value) -> Self,
-    ) -> Option<Self> {
-        let mask = width_mask(f, result);
-        if mask == 0 {
-            return None;
+    /// Keep bits common to both alternatives.
+    pub(crate) fn join(self, rhs: Self) -> Self {
+        Self {
+            zero: self.zero & rhs.zero,
+            one: self.one & rhs.one,
         }
-        let args = f.dfg().operands(inst);
-        let mut get = |index| bits(args[index]);
-        let opcode = f.dfg().opcode(inst);
-        let mut known = match opcode {
-            Opcode::IAnd => {
-                let (a, b) = (get(0), get(1));
-                Self {
-                    zero: a.zero | b.zero,
-                    one: a.one & b.one,
-                }
-            }
-            Opcode::IOr => {
-                let (a, b) = (get(0), get(1));
-                Self {
-                    zero: a.zero & b.zero,
-                    one: a.one | b.one,
-                }
-            }
-            Opcode::IXor => {
-                let (a, b) = (get(0), get(1));
-                Self {
-                    zero: (a.zero & b.zero) | (a.one & b.one),
-                    one: (a.zero & b.one) | (a.one & b.zero),
-                }
-            }
-            Opcode::Select => {
-                let (yes, no) = (get(1), get(2));
-                Self {
-                    zero: yes.zero & no.zero,
-                    one: yes.one & no.one,
-                }
-            }
-            Opcode::Wrap => get(0),
-            Opcode::ExtendU => {
-                let source = get(0);
-                Self {
-                    zero: source.zero | !width_mask(f, args[0]),
-                    one: source.one,
-                }
-            }
+    }
+
+    pub(crate) fn unary(self, opcode: Opcode, from: Type, to: Type) -> Option<Self> {
+        let mask = integer_mask(to)?;
+        let input = integer_mask(from)?;
+        let high = mask & !input;
+        Some(match opcode {
+            Opcode::Wrap => Self {
+                zero: self.zero & mask,
+                one: self.one & mask,
+            },
+            Opcode::ExtendU => Self {
+                zero: self.zero | high,
+                one: self.one,
+            },
             Opcode::ExtendS => {
-                let source = get(0);
-                let input = width_mask(f, args[0]);
                 let sign = (input >> 1) + 1;
                 Self {
-                    zero: source.zero | if source.zero & sign != 0 { !input } else { 0 },
-                    one: source.one | if source.one & sign != 0 { !input } else { 0 },
+                    zero: self.zero | if self.zero & sign != 0 { high } else { 0 },
+                    one: self.one | if self.one & sign != 0 { high } else { 0 },
                 }
             }
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn binary(self, opcode: Opcode, rhs: Self, ty: Type) -> Option<Self> {
+        let mask = integer_mask(ty)?;
+        Some(match opcode {
+            Opcode::IAnd => Self {
+                zero: self.zero | rhs.zero,
+                one: self.one & rhs.one,
+            },
+            Opcode::IOr => Self {
+                zero: self.zero & rhs.zero,
+                one: self.one | rhs.one,
+            },
+            Opcode::IXor => Self {
+                zero: (self.zero & rhs.zero) | (self.one & rhs.one),
+                one: (self.zero & rhs.one) | (self.one & rhs.zero),
+            },
             Opcode::IShl | Opcode::IShrU | Opcode::IShrS => {
                 // MIR reduces the shift count modulo the power-of-two width.
-                // Only the low bits of the count need to be known.
-                let count = get(1);
                 let low = u64::from(mask.count_ones() - 1);
-                if (count.zero | count.one) & low != low {
+                if (rhs.zero | rhs.one) & low != low {
                     return None;
                 }
-                let amount = (count.one & low) as u32;
-                let source = get(0);
+                let amount = (rhs.one & low) as u32;
                 if opcode == Opcode::IShl {
-                    KnownBits {
-                        zero: (source.zero << amount) | ((1u64 << amount) - 1),
-                        one: source.one << amount,
+                    Self {
+                        zero: ((self.zero << amount) & mask) | ((1u64 << amount) - 1),
+                        one: (self.one << amount) & mask,
                     }
                 } else {
                     let high = mask & !(mask >> amount);
                     let sign = (mask >> 1) + 1;
-                    KnownBits {
-                        zero: (source.zero >> amount)
-                            | if opcode == Opcode::IShrU || source.zero & sign != 0 {
+                    Self {
+                        zero: (self.zero >> amount)
+                            | if opcode == Opcode::IShrU || self.zero & sign != 0 {
                                 high
                             } else {
                                 0
                             },
-                        one: (source.one >> amount)
-                            | if opcode == Opcode::IShrS && source.one & sign != 0 {
+                        one: (self.one >> amount)
+                            | if opcode == Opcode::IShrS && self.one & sign != 0 {
                                 high
                             } else {
                                 0
@@ -102,10 +88,7 @@ impl KnownBits {
                 }
             }
             _ => return None,
-        };
-        known.zero &= mask;
-        known.one &= mask;
-        Some(known)
+        })
     }
 
     pub(super) fn allows(self, value: u64) -> bool {
@@ -114,7 +97,7 @@ impl KnownBits {
 }
 
 pub fn width_mask(f: &FuncBody, value: Value) -> u64 {
-    super::integer_mask(f.dfg().value_type(value)).unwrap_or(0)
+    integer_mask(f.dfg().value_type(value)).unwrap_or(0)
 }
 
 pub fn constant(f: &FuncBody, value: Value) -> Option<u64> {

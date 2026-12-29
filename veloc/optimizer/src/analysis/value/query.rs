@@ -1,19 +1,23 @@
-//! Bounded, demand-driven queries over a converged, immutable snapshot.
+//! Demand-driven queries over a converged, immutable snapshot.
 use super::{Fact, ValueFacts, ValueInfo, evaluate};
+use cranelift_entity::SecondaryMap;
 use hashbrown::HashMap;
 use smallvec::SmallVec;
-use veloc_mir::{
-    Block, EdgeRef, FuncBody, Inst, InstView, Opcode, ScalarConst, Successor, Value, ValueDef,
-};
+use veloc_mir::{Block, EdgeRef, FuncBody, Inst, Successor, Value, ValueDef};
 
 type Inputs<'a> = SmallVec<[(EdgeRef, Successor<'a>); 2]>;
+
+#[derive(Default)]
+struct BlockCache {
+    block: Option<Block>,
+    facts: HashMap<Value, Fact>,
+}
 
 pub struct ValueQuery<'a> {
     f: &'a FuncBody,
     facts: &'a ValueFacts,
-    // Keep only the current block's projection. Consumers visit in layout order.
-    inputs: Option<(Block, Inputs<'a>)>,
-    local: HashMap<Value, Fact>,
+    incoming: Option<SecondaryMap<Block, Inputs<'a>>>,
+    local: BlockCache,
 }
 
 impl<'a> ValueQuery<'a> {
@@ -21,8 +25,8 @@ impl<'a> ValueQuery<'a> {
         Self {
             f,
             facts,
-            inputs: None,
-            local: HashMap::new(),
+            incoming: None,
+            local: BlockCache::default(),
         }
     }
 
@@ -45,8 +49,30 @@ impl<'a> ValueQuery<'a> {
 
     /// Facts at the use, including constraints from executable incoming edges.
     pub fn at(&mut self, value: Value, inst: Inst) -> ValueInfo {
-        let fact = self.fact_at(value, inst);
-        ValueInfo::new(self.f, value, fact)
+        let (f, facts) = (self.f, self.facts);
+        let block = f.layout().inst_block(inst).unwrap();
+        let global = self.get(value);
+        if matches!(global.fact(), Fact::Constant(_) | Fact::Unknown) {
+            return global;
+        }
+        // A backedge can refer to the previous iteration of a local definition.
+        if f.value_block(value) == Some(block) {
+            return global;
+        }
+        if self.local.block != Some(block) {
+            self.local.facts.clear();
+            self.local.block = Some(block);
+        } else if let Some(&fact) = self.local.facts.get(&value) {
+            return ValueInfo::new(f, value, fact);
+        }
+        let fact = self
+            .inputs(block)
+            .iter()
+            .map(|(edge, _)| facts.fact_on_edge(f, value, *edge))
+            .reduce(Fact::join)
+            .unwrap_or(global.fact());
+        self.local.facts.insert(value, fact);
+        ValueInfo::new(f, value, fact)
     }
 
     /// Facts for a source value on one particular successor occurrence.
@@ -54,96 +80,46 @@ impl<'a> ValueQuery<'a> {
         ValueInfo::new(self.f, value, self.facts.fact_on_edge(self.f, value, edge))
     }
 
-    /// Limit total successor visits, including other targets of large tables.
-    /// An empty list means no local proof is available.
+    /// Index each executable edge once, including parallel edges. Keep the
+    /// borrowed arguments so looking up a table case never rescans the table.
     fn inputs(&mut self, block: Block) -> &[(EdgeRef, Successor<'a>)] {
-        const MAX_VISITS: usize = 32;
-        if self.inputs.as_ref().is_none_or(|(b, _)| *b != block) {
-            self.local.clear();
-            let mut inputs = Inputs::new();
-            let mut remaining = MAX_VISITS;
-            'preds: for &pred in self.f.cfg().preds(block) {
-                for (edge, dest) in self.f.outgoing_edges(pred) {
-                    if remaining == 0 {
-                        inputs.clear();
-                        break 'preds;
-                    }
-                    remaining -= 1;
-                    if dest.block == block && self.is_edge_executable(edge) {
-                        inputs.push((edge, dest));
+        let (f, facts) = (self.f, self.facts);
+        let incoming = self.incoming.get_or_insert_with(|| {
+            let mut incoming =
+                SecondaryMap::<Block, Inputs<'a>>::with_capacity(f.dfg().block_count());
+            for source in f.layout().block_order() {
+                if !facts.is_executable(source) {
+                    continue;
+                }
+                for (edge, dest) in f.outgoing_edges(source) {
+                    if facts.is_edge_executable(f, edge) {
+                        incoming[dest.block].push((edge, dest));
                     }
                 }
             }
-            self.inputs = Some((block, inputs));
-        }
-        &self.inputs.as_ref().unwrap().1
+            incoming
+        });
+        &incoming[block]
     }
 
-    /// Entry constraints apply to definitions that dominate the block. Values
-    /// defined in this block may have another incarnation on a loop backedge.
-    fn fact_at(&mut self, value: Value, inst: Inst) -> Fact {
-        let block = self.f.layout().inst_block(inst).unwrap();
-        let global = self.facts.fact(self.f, value);
-        if matches!(global, Fact::Constant(_) | Fact::Unknown) {
-            return global;
-        }
-        if self.inputs.as_ref().is_some_and(|(b, _)| *b == block)
-            && let Some(&fact) = self.local.get(&value)
-        {
-            return fact;
-        }
-        if self.f.value_block(value) == Some(block) {
-            return global;
-        }
+    /// Yield all result facts in MIR order for each executable incoming edge.
+    pub(crate) fn evaluate_on_edges(
+        &mut self,
+        inst: Inst,
+    ) -> impl Iterator<Item = SmallVec<[Fact; 2]>> + '_ {
         let (f, facts) = (self.f, self.facts);
-        let result = self
-            .inputs(block)
-            .iter()
-            .map(|(edge, _)| facts.fact_on_edge(f, value, *edge))
-            .reduce(Fact::join)
-            .unwrap_or(global);
-        self.local.insert(value, result);
-        result
-    }
-
-    /// Evaluate an operation on each coherent tuple of block arguments.
-    /// No instruction is speculated or cloned. All live edges must agree.
-    pub fn constant_at(&mut self, inst: Inst) -> Option<ScalarConst> {
-        let f = self.f;
-        let facts = self.facts;
-        let dfg = f.dfg();
-        if dfg.inst_results(inst).len() != 1 {
-            return None;
-        }
-        let block = f.layout().inst_block(inst)?;
-        let args = dfg.operands(inst);
-        let local_param = |v| match dfg.value_def(v) {
-            ValueDef::BlockParam(b, index) if b == block => Some(index as usize),
-            _ => None,
-        };
-        if !args.iter().any(|&v| local_param(v).is_some()) {
-            if matches!(dfg.inst(inst), InstView::IntCompare { .. })
-                || matches!(dfg.opcode(inst), Opcode::Select | Opcode::IEqz)
-            {
-                return evaluate(f, inst, |v| self.fact_at(v, inst))[0].constant();
-            }
-            return None;
-        }
-        let mut common = None;
-        for &(edge, dest) in self.inputs(block) {
-            let result = evaluate(f, inst, |v| {
-                if let Some(i) = local_param(v) {
-                    facts.fact_on_edge(f, dest.args[i], edge)
-                } else {
+        let block = f.layout().inst_block(inst).unwrap();
+        self.inputs(block).iter().map(move |&(edge, dest)| {
+            evaluate(f, inst, |v| match f.dfg().value_def(v) {
+                ValueDef::BlockParam(b, i) if b == block => {
+                    facts.fact_on_edge(f, dest.args[i as usize], edge)
+                }
+                // A backedge constrains the previous iteration of a local definition.
+                ValueDef::Inst(def) if f.layout().inst_block(def) == Some(block) => {
                     facts.fact(f, v)
                 }
-            });
-            let c = result[0].constant()?;
-            if common.is_some_and(|previous| previous != c) {
-                return None;
-            }
-            common = Some(c);
-        }
-        common
+                _ => facts.fact_on_edge(f, v, edge),
+            })
+        })
     }
 }

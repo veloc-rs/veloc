@@ -2,7 +2,7 @@
 use super::{KnownBits, constant, width_mask};
 use cranelift_entity::SecondaryMap;
 use veloc_collections::EntityWorklist;
-use veloc_mir::{FuncBody, Inst, Value};
+use veloc_mir::{FuncBody, Inst, InstView, Opcode, Value};
 
 pub(super) fn fact(
     f: &FuncBody,
@@ -46,15 +46,15 @@ pub(super) fn known_bits_with_returns(
                         one: mask,
                     };
                     for &arg in &incoming[param] {
-                        let input = fact(f, &facts, arg);
-                        known.zero &= input.zero;
-                        known.one &= input.one;
+                        known = known.join(fact(f, &facts, arg));
                     }
                     update_fact(f, param, known, &mut facts, &mut pending);
                 }
             }
+            continue;
         }
-        if let veloc_mir::InstView::Call { func_id, .. } = f.dfg().inst(inst) {
+        let view = f.dfg().inst(inst);
+        if let InstView::Call { func_id, .. } = view {
             for (&result, &known) in f.dfg().inst_results(inst).iter().zip(&returns[func_id]) {
                 update_fact(f, result, known, &mut facts, &mut pending);
             }
@@ -63,7 +63,25 @@ pub(super) fn known_bits_with_returns(
         let Some(result) = f.dfg().first_result(inst) else {
             continue;
         };
-        if let Some(known) = KnownBits::evaluate(f, inst, result, |v| fact(f, &facts, v)) {
+        let ty = f.dfg().value_type(result);
+        let known = match view {
+            InstView::Unary { opcode, arg } => {
+                fact(f, &facts, arg).unary(opcode, f.dfg().value_type(arg), ty)
+            }
+            InstView::Binary { opcode, args } => {
+                let [a, b] = args.map(|v| fact(f, &facts, v));
+                a.binary(opcode, b, ty)
+            }
+            InstView::Ternary {
+                opcode: Opcode::Select,
+                args,
+            } => {
+                let [_, yes, no] = *args;
+                Some(fact(f, &facts, yes).join(fact(f, &facts, no)))
+            }
+            _ => None,
+        };
+        if let Some(known) = known {
             update_fact(f, result, known, &mut facts, &mut pending);
         }
     }

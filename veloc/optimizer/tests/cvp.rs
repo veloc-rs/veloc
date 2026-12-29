@@ -1,7 +1,10 @@
 use veloc_mir::ModuleParser;
 use veloc_optimizer::{
     FunctionPass, OptConfig, PassManager, Profile,
-    passes::{bits::BitsPass, cvp::CvpPass, predicates::PredicatePass, threading::ThreadingPass},
+    passes::{
+        bits::BitsPass, cvp::CvpPass, predicates::PredicatePass, sccp::SccpPass,
+        threading::ThreadingPass,
+    },
 };
 
 fn optimize(pass: impl FunctionPass + 'static, source: &str) -> String {
@@ -240,4 +243,59 @@ block2():
     );
     assert_eq!(text.matches("iand").count(), 1, "{text}");
     assert!(text.contains("return a"), "{text}");
+}
+
+#[test]
+fn sccp_correlates_an_external_condition_with_parallel_edge_arguments() {
+    let text = optimize(
+        SccpPass,
+        "local function choose(flag: bool) -> i32
+block0():
+  br flag, block1(i32(42)), block1(i32(0))
+block1(x: i32):
+  result: i32 = select flag, x, i32(42)
+  return result",
+    );
+    assert!(text.contains("return i32(42)"), "{text}");
+}
+
+#[test]
+fn sccp_does_not_reuse_a_local_condition_from_the_previous_iteration() {
+    let text = optimize(
+        SccpPass,
+        "local function repeat() -> bool
+block0():
+  jump block1(i32(0), bool(true))
+block1(i: i32, first: bool):
+  again: bool = icmp eq i, i32(0)
+  result: bool = select first, bool(true), again
+  br again, block1(i32(1), bool(false)), block2(result)
+block2(answer: bool):
+  return answer",
+    );
+    // The backedge was taken with again=true, but the second iteration returns false.
+    assert!(text.contains("select "), "{text}");
+}
+
+#[test]
+fn sccp_checks_the_default_edge_after_a_wide_table() {
+    let cases = vec!["block1(i32(1), i32(2))"; 64].join(", ");
+    for last in [1, 2] {
+        let text = optimize(
+            SccpPass,
+            &format!(
+                "local function dispatch(x: i32) -> i32
+block0():
+  br-table x, [{cases}], block1(i32(2), i32({last}))
+block1(a: i32, b: i32):
+  sum: i32 = iadd a, b
+  return sum"
+            ),
+        );
+        if last == 1 {
+            assert!(text.contains("return i32(3)"), "{text}");
+        } else {
+            assert!(text.contains("iadd"), "{text}");
+        }
+    }
 }

@@ -1,7 +1,9 @@
 //! Apply sparse propagation results only after the value and edge fixed point.
-use crate::analysis::value::ValueQuery;
+use crate::analysis::value::{ValueQuery, evaluate};
 use crate::{AnalysisManager, FunctionPass, OptConfig, PassOutcome, Profile};
-use veloc_mir::{Block, EdgeEdit, EdgeRef, FuncBody, Inst, InstView, ScalarConst, Value};
+use veloc_mir::{
+    Block, EdgeEdit, EdgeRef, FuncBody, Inst, InstView, Opcode, ScalarConst, Value, ValueDef,
+};
 
 pub struct SccpPass;
 
@@ -23,6 +25,34 @@ impl FunctionPass for SccpPass {
         }
         plan.apply(am.function_mut());
         PassOutcome::Changed
+    }
+}
+
+/// Try a single-result instruction whose global fact is inconclusive.
+fn contextual_constant(
+    query: &mut ValueQuery<'_>,
+    block: Block,
+    inst: Inst,
+) -> Option<ScalarConst> {
+    let f = query.function();
+    let dfg = f.dfg();
+    let uses_param = dfg
+        .operands(inst)
+        .iter()
+        .any(|&v| matches!(dfg.value_def(v), ValueDef::BlockParam(b, _) if b == block));
+    if uses_param {
+        // Every executable edge must prove the same constant.
+        let mut results = query.evaluate_on_edges(inst);
+        let first = results.next()?[0].constant()?;
+        return results
+            .all(|r| r[0].constant() == Some(first))
+            .then_some(first);
+    }
+    match dfg.opcode(inst) {
+        Opcode::Icmp | Opcode::Select | Opcode::IEqz => {
+            evaluate(f, inst, |v| query.at(v, inst).fact())[0].constant()
+        }
+        _ => None,
     }
 }
 
@@ -62,13 +92,10 @@ impl Plan {
                 let results = dfg.inst_results(inst);
                 let mut folded = !results.is_empty();
                 for &value in results {
-                    let constant = query.get(value).constant().or_else(|| {
-                        if results.len() == 1 {
-                            query.constant_at(inst)
-                        } else {
-                            None
-                        }
-                    });
+                    let mut constant = query.get(value).constant();
+                    if constant.is_none() && results.len() == 1 {
+                        constant = contextual_constant(&mut query, block, inst);
+                    }
                     if let Some(c) = constant {
                         if !dfg.use_empty(value) {
                             plan.constants.push((value, c));

@@ -42,8 +42,7 @@ impl ModulePass for ReturnBitsPass {
                     let bits: Vec<_> = values.iter().map(|&v| fact(body, &facts, v)).collect();
                     if let Some(summary) = &mut summary {
                         for (result, bits) in summary.iter_mut().zip(bits) {
-                            result.zero &= bits.zero;
-                            result.one &= bits.one;
+                            *result = result.join(bits);
                         }
                     } else {
                         summary = Some(bits);

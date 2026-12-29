@@ -35,12 +35,8 @@ impl Fact {
                 (Some(a), Some(b)) => {
                     debug_assert_eq!(a.ty, b.ty);
                     let left = self.bits();
-                    let right = other.bits();
                     let range = a.union(&b);
-                    let bits = KnownBits {
-                        zero: left.zero & right.zero,
-                        one: left.one & right.one,
-                    };
+                    let bits = left.join(other.bits());
                     // A repeated input can already be covered by the current
                     // fact. Avoid normalizing the same interval and bits again.
                     if range == a && bits == left {

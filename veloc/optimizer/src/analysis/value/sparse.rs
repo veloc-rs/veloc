@@ -1,14 +1,11 @@
 //! SSA values and executable successor occurrences reach a joint fixed point.
-use super::{
-    Fact, KnownBits, edges,
-    range::{self, IntRange},
-};
+use super::{Fact, KnownBits, ValueInfo, edges, range::IntRange};
 use crate::Profile;
 use crate::rewrite::{self, Fold};
 use alloc::collections::VecDeque;
 use cranelift_entity::SecondaryMap;
 use smallvec::{SmallVec, smallvec};
-use veloc_mir::{Block, EdgeRef, FuncBody, Inst, InstView, IntCC, Opcode, Value, ValueDef};
+use veloc_mir::{Block, EdgeRef, FuncBody, Inst, InstView, IntCC, Opcode, Type, Value, ValueDef};
 
 /// Results for one immutable function. The worklist and widening counters are
 /// discarded before clients query these facts.
@@ -179,9 +176,9 @@ pub(crate) fn evaluate(
 ) -> SmallVec<[Fact; 2]> {
     let dfg = f.dfg();
     let results = dfg.inst_results(inst);
-    if results.is_empty() {
+    let &[result, ..] = results else {
         return SmallVec::new();
-    }
+    };
     let args = dfg.operands(inst);
     if let Some(folds) = rewrite::fold_inst(dfg, inst, |v| fact(v).constant()) {
         return folds
@@ -193,26 +190,46 @@ pub(crate) fn evaluate(
             .collect();
     }
 
-    let opcode = dfg.opcode(inst);
-    // A pending arm must not suppress facts from the other arm.
-    if opcode == Opcode::Select {
-        return smallvec![fact(args[0]).select(fact(args[1]), fact(args[2]))];
-    }
-    if args.iter().any(|&v| fact(v) == Fact::Unknown) {
-        return smallvec![Fact::Unknown; results.len()];
-    }
-    match (opcode, results) {
-        (_, &[result]) => smallvec![evaluate_integer(f, inst, result, fact)],
-        (
-            Opcode::IAddWithOverflow | Opcode::ISubWithOverflow | Opcode::IMulWithOverflow,
-            &[result, _],
-        ) => {
+    match dfg.inst(inst) {
+        // A pending arm must not suppress facts from the other arm.
+        InstView::Ternary {
+            opcode: Opcode::Select,
+            args,
+        } => {
+            let [condition, yes, no] = args.map(&mut fact);
+            smallvec![condition.select(yes, no)]
+        }
+        InstView::Unary { opcode, arg } => {
+            let input = ValueInfo::new(f, arg, fact(arg));
+            smallvec![evaluate_unary(opcode, input, dfg.value_type(result))]
+        }
+        InstView::Binary { opcode, args } => {
+            let [a, b] = args.map(|v| ValueInfo::new(f, v, fact(v)));
+            if a.fact() == Fact::Unknown || b.fact() == Fact::Unknown {
+                return smallvec![Fact::Unknown; results.len()];
+            }
             let ty = dfg.value_type(result);
-            let overflow = fact(args[0])
-                .range(ty)
-                .zip(fact(args[1]).range(ty))
-                .and_then(|(a, b)| a.signed_overflow(opcode, &b));
-            smallvec![evaluate_integer(f, inst, result, fact), boolean(overflow)]
+            let ranges = a.range().zip(b.range());
+            let range = ranges.and_then(|(a, b)| a.binary(opcode, b));
+            let bits = a.known_bits().binary(opcode, b.known_bits(), ty);
+            let value = integer(ty, range, bits);
+            match opcode {
+                Opcode::IAddWithOverflow | Opcode::ISubWithOverflow | Opcode::IMulWithOverflow => {
+                    let overflow = ranges.and_then(|(a, b)| a.signed_overflow(opcode, &b));
+                    smallvec![value, boolean(overflow)]
+                }
+                _ => smallvec![value],
+            }
+        }
+        InstView::IntCompare { kind, args } => {
+            let [a, b] = args.map(&mut fact);
+            if a == Fact::Unknown || b == Fact::Unknown {
+                return smallvec![Fact::Unknown];
+            }
+            smallvec![boolean(a.compare(kind, b, dfg.value_type(args[0])))]
+        }
+        _ if args.iter().any(|&v| fact(v) == Fact::Unknown) => {
+            smallvec![Fact::Unknown; results.len()]
         }
         _ => smallvec![Fact::Varying; results.len()],
     }
@@ -222,46 +239,30 @@ fn boolean(value: Option<bool>) -> Fact {
     value.map_or(Fact::Varying, |b| Fact::Constant(b.into()))
 }
 
-fn evaluate_integer(
-    f: &FuncBody,
-    inst: Inst,
-    result: Value,
-    mut fact: impl FnMut(Value) -> Fact,
-) -> Fact {
-    let dfg = f.dfg();
-    let ty = dfg.value_type(result);
-    let Some(full) = IntRange::full(ty) else {
-        return Fact::Varying;
-    };
-    let view = dfg.inst(inst);
-    match view {
-        InstView::IntCompare { kind, args } => {
-            let [a, b] = *args;
-            return boolean(fact(a).compare(kind, fact(b), dfg.value_type(a)));
-        }
-        InstView::Unary {
-            opcode: Opcode::IEqz,
-            arg,
-        } => {
-            let ty = dfg.value_type(arg);
-            let zero = IntRange::inclusive(ty, 0, 0);
-            return boolean(
-                fact(arg)
-                    .range(ty)
-                    .and_then(|a| a.compare(IntCC::Eq, &zero)),
-            );
-        }
-        _ => {}
+fn integer(ty: Type, range: Option<IntRange>, bits: Option<KnownBits>) -> Fact {
+    match (range, bits) {
+        (Some(range), bits) => Fact::integer(range, bits.unwrap_or_default()),
+        (None, Some(bits)) => Fact::integer(IntRange::full(ty).unwrap(), bits),
+        (None, None) => Fact::Varying,
     }
-    let range = range::evaluate(view, ty, |v| fact(v).range(dfg.value_type(v)));
-    let bits = KnownBits::evaluate(f, inst, result, |v| fact(v).bits());
-    Fact::integer(range.unwrap_or(full), bits.unwrap_or_default())
+}
+
+fn evaluate_unary(opcode: Opcode, input: ValueInfo, ty: Type) -> Fact {
+    if input.fact() == Fact::Unknown {
+        return Fact::Unknown;
+    }
+    if opcode == Opcode::IEqz {
+        let zero = IntRange::inclusive(input.ty(), 0, 0);
+        return boolean(input.range().and_then(|a| a.compare(IntCC::Eq, &zero)));
+    }
+    let range = input.range().and_then(|a| a.unary(opcode, ty));
+    let bits = input.known_bits().unary(opcode, input.ty(), ty);
+    integer(ty, range, bits)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use veloc_mir::Type;
 
     #[test]
     fn select_distinguishes_a_pending_condition_from_a_pending_arm() {

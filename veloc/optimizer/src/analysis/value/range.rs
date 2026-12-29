@@ -1,7 +1,7 @@
 //! One half-open interval on the fixed-width integer circle, like LLVM's
 //! ConstantRange. Disconnected results are conservatively covered by one arc.
 use super::{integer_mask, integer_width};
-use veloc_mir::{InstView, IntCC, Opcode, ScalarConst, Type, Value};
+use veloc_mir::{IntCC, Opcode, ScalarConst, Type};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IntRange {
@@ -378,42 +378,31 @@ impl IntRange {
             allowed.len(),
         ))
     }
-}
 
-/// Infer the integer result range. Unsupported operations and possible
-/// division traps supply no range. Checked arithmetic also wraps at this width.
-pub(super) fn evaluate(
-    view: InstView<'_>,
-    ty: Type,
-    mut range: impl FnMut(Value) -> Option<IntRange>,
-) -> Option<IntRange> {
-    use Opcode::*;
-    match view {
-        InstView::Unary { opcode, arg } => {
-            let a = range(arg)?;
-            Some(match opcode {
-                Wrap => a.truncate(ty),
-                ExtendU => a.zero_extend(ty),
-                ExtendS => a.sign_extend(ty),
-                INeg => a.wrapping_neg(),
-                _ => return None,
-            })
+    pub(super) fn unary(self, opcode: Opcode, ty: Type) -> Option<Self> {
+        Some(match opcode {
+            Opcode::Wrap => self.truncate(ty),
+            Opcode::ExtendU => self.zero_extend(ty),
+            Opcode::ExtendS => self.sign_extend(ty),
+            Opcode::INeg => self.wrapping_neg(),
+            _ => return None,
+        })
+    }
+
+    /// Checked arithmetic wraps at the operand width. Possible division
+    /// traps supply no range.
+    pub(super) fn binary(self, opcode: Opcode, rhs: Self) -> Option<Self> {
+        use Opcode::*;
+        match opcode {
+            IAdd | IAddWithOverflow => Some(self.wrapping_add(&rhs)),
+            ISub | ISubWithOverflow => Some(self.wrapping_sub(&rhs)),
+            IMul | IMulWithOverflow => Some(self.wrapping_mul(&rhs)),
+            IAnd => Some(self.bitand(&rhs)),
+            IOr => Some(self.bitor(&rhs)),
+            IXor => Some(self.bitxor(&rhs)),
+            IDivU => self.div_unsigned(&rhs),
+            IRemU => self.rem_unsigned(&rhs),
+            _ => None,
         }
-        InstView::Binary { opcode, args } => {
-            let [lhs, rhs] = *args;
-            let (a, b) = (range(lhs)?, range(rhs)?);
-            Some(match opcode {
-                IAdd | IAddWithOverflow => a.wrapping_add(&b),
-                ISub | ISubWithOverflow => a.wrapping_sub(&b),
-                IMul | IMulWithOverflow => a.wrapping_mul(&b),
-                IAnd => a.bitand(&b),
-                IOr => a.bitor(&b),
-                IXor => a.bitxor(&b),
-                IDivU => a.div_unsigned(&b)?,
-                IRemU => a.rem_unsigned(&b)?,
-                _ => return None,
-            })
-        }
-        _ => None,
     }
 }

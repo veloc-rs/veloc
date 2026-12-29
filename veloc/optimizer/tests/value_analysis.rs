@@ -113,6 +113,42 @@ fn edge_constraints_do_not_leak_between_siblings() {
 }
 
 #[test]
+fn wide_tables_preserve_only_executable_inputs_across_predecessors() {
+    // Case 129 is the only live edge to block3 in each table.
+    let mut cases = vec!["block4()"; 130];
+    cases[127] = "block3()";
+    cases[129] = "block3()";
+    let table = cases.join(", ");
+    let mut module = ModuleParser::new()
+        .parse(&format!(
+            "local function dispatch(x: i32, flag: bool) -> i32
+             block0():
+               index: i32 = iand x, i32(129)
+               br flag, block1(), block2()
+             block1():
+               br-table index, [{table}], block4()
+             block2():
+               br-table index, [{table}], block4()
+             block3():
+               return index
+             block4():
+               return index"
+        ))
+        .unwrap();
+    module.validate().unwrap();
+    let body = module.body_mut(FuncId(0)).unwrap();
+    let decls = Default::default();
+    let mut am = AnalysisManager::new(body, &decls);
+    let mut query = am.values();
+    let f = query.function();
+    let index = f.dfg().operands(f.terminator(Block(1)))[0];
+    for block in [3, 4, 3] {
+        let info = query.at(index, f.terminator(Block(block)));
+        assert_eq!(info.constant(), (block == 3).then_some(129i32.into()));
+    }
+}
+
+#[test]
 fn parallel_table_edges_have_distinct_value_info() {
     let mut module = ModuleParser::new()
         .parse(
