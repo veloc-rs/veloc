@@ -72,8 +72,9 @@ pub(crate) fn fold_with(
 }
 
 /// Use the original instruction's fields and result types with substituted
-/// operands. Fold::Operand still indexes the supplied argument order.
-fn fold_with_args(
+/// operands. Callers have checked `can_fold`. Fold::Operand indexes the supplied
+/// argument order.
+pub(crate) fn fold_with_args(
     dfg: &veloc_mir::dfg::DataFlowGraph,
     inst: Inst,
     args: &[Value],

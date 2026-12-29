@@ -77,6 +77,9 @@ impl<'f> AnalysisManager<'f> {
 
     /// The result and its source MIR share a borrow, released before edits.
     pub fn values(&mut self) -> ValueQuery<'_> {
+        if self.values.is_some() {
+            self.profile.count("analysis.values.cache_hits", 1);
+        }
         let facts = self
             .values
             .get_or_insert_with(|| ValueFacts::compute(self.func, &self.profile));

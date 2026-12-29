@@ -1,5 +1,9 @@
 //! Bounded, demand-driven queries over a converged, immutable snapshot.
-use super::{Fact, ValueFacts, range};
+use super::{
+    Fact, KnownBits, ValueFacts,
+    bits::width_mask,
+    range::{self, IntRange},
+};
 use crate::rewrite::{self, Fold};
 use hashbrown::HashMap;
 use smallvec::SmallVec;
@@ -104,6 +108,26 @@ impl<'a> ValueQuery<'a> {
         result
     }
 
+    pub fn range_at(&mut self, value: Value, inst: Inst) -> Option<IntRange> {
+        self.fact_at(value, inst)
+            .range(self.f.dfg().value_type(value))
+    }
+
+    pub fn known_bits_at(&mut self, value: Value, inst: Inst) -> KnownBits {
+        self.fact_at(value, inst).bits()
+    }
+
+    pub fn is_non_negative_at(&mut self, value: Value, inst: Inst) -> bool {
+        let mask = width_mask(self.f, value);
+        mask != 0 && self.known_bits_at(value, inst).zero & ((mask >> 1) + 1) != 0
+    }
+
+    pub fn is_non_zero_at(&mut self, value: Value, inst: Inst) -> bool {
+        let fact = self.fact_at(value, inst);
+        fact.range(self.f.dfg().value_type(value))
+            .is_some_and(|r| !r.contains(0) || fact.bits().one != 0)
+    }
+
     /// Evaluate an operation on each coherent tuple of block arguments.
     /// No instruction is speculated or cloned. All live edges must agree.
     pub fn constant_at(&mut self, inst: Inst) -> Option<ScalarConst> {
@@ -136,7 +160,7 @@ impl<'a> ValueQuery<'a> {
                     facts.fact(f, v).constant()
                 }
             };
-            let folds = rewrite::fold_inst(dfg, inst, constant)?;
+            let folds = rewrite::fold_with_args(dfg, inst, args, constant)?;
             let c = match folds.as_slice() {
                 [Fold::Constant(c)] => *c,
                 [Fold::Operand(i)] => constant(args[*i])?,

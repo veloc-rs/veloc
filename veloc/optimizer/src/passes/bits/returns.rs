@@ -2,7 +2,8 @@
 //! Like inlining, this assumes a definition binds calls using its FuncId.
 //! Imports and indirect calls remain unknown. Recursive cycles start unknown
 //! and gain only facts proved from their bodies, without optimistic assumptions.
-use super::{KnownBits, fact, known_bits_with_returns, simplify_conversions};
+use super::facts::{fact, known_bits_with_returns};
+use super::{KnownBits, conversion};
 use crate::{ModulePass, OptConfig, PassOutcome, Profile};
 use cranelift_entity::SecondaryMap;
 use std::collections::VecDeque;
@@ -80,7 +81,10 @@ impl ModulePass for ReturnBitsPass {
                 .collect();
             let facts = known_bits_with_returns(body, &insts, &summaries);
             for &inst in insts.iter().rev() {
-                changed += u64::from(simplify_conversions(body, inst, &facts));
+                if let Some(edit) = conversion(body, inst, |v| fact(body, &facts, v)) {
+                    edit.apply(body, inst);
+                    changed += 1;
+                }
             }
         }
         metrics.count("return_bits.simplified", changed);

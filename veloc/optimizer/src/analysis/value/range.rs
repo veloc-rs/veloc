@@ -194,6 +194,10 @@ impl IntRange {
         Self::interval(ty, lo.into(), u128::from(hi) + 1)
     }
 
+    pub(crate) fn signed_bounds(&self) -> (i128, i128) {
+        self.bounds(true)
+    }
+
     fn bounds(&self, signed: bool) -> (i128, i128) {
         if !signed {
             let (min, max) = self.unsigned_bounds();

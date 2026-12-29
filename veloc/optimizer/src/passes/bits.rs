@@ -1,13 +1,13 @@
 //! Backward demanded bits and forward known bits for scalar integer operations.
 //! Unknown operations observe every input bit. Forward facts meet at block
 //! parameters; module summaries can additionally describe direct call results.
+use crate::analysis::value::ValueQuery;
 use crate::analysis::value::bits::{KnownBits, constant, shift, width_mask};
 use crate::{AnalysisManager, FunctionPass, OptConfig, PassOutcome, Profile};
 use cranelift_entity::SecondaryMap;
 use std::collections::VecDeque;
-use veloc_mir::{FuncBody, Inst, Opcode, ScalarConst, Value};
+use veloc_mir::{FuncBody, Inst, InstView, Int, IntCC, Opcode, ScalarConst, Type, Value};
 mod facts;
-use facts::{fact, known_bits, known_bits_with_returns};
 mod memory;
 mod returns;
 pub use returns::ReturnBitsPass;
@@ -26,118 +26,154 @@ impl FunctionPass for BitsPass {
         metrics: &Profile,
     ) -> PassOutcome {
         let decls = am.decls();
-        let f = am.function_mut();
-        let mut insts: Vec<_> = f
-            .layout()
-            .block_order()
-            .flat_map(|b| f.layout().block_insts(b))
-            .collect();
-        let mut changed = if config.data_layout.little_endian {
-            memory::narrow_stores(f, decls, &insts)
-        } else {
-            0
-        };
-        if changed != 0 {
-            insts = f
-                .layout()
+        let instructions = |f: &FuncBody| {
+            f.layout()
                 .block_order()
                 .flat_map(|b| f.layout().block_insts(b))
-                .collect();
+                .collect::<Vec<_>>()
+        };
+        let mut insts = instructions(am.function());
+        let mut changed = 0;
+        if config.data_layout.little_endian
+            && insts
+                .iter()
+                .any(|&i| am.function().dfg().opcode(i) == Opcode::Store)
+        {
+            let stores = memory::narrow_stores(am.values(), decls, &insts);
+            if !stores.is_empty() {
+                changed += stores.len();
+                let f = am.function_mut();
+                for store in stores {
+                    store.apply(f);
+                }
+                insts = instructions(f);
+            }
         }
-        let demanded = demands(f, &insts);
-        for &inst in &insts {
-            if let veloc_mir::InstView::Unary {
+        let edits = demanded_edits(am.function(), &insts, config.data_layout.little_endian);
+        changed += apply(am, edits);
+        // Changes to load widths and unobserved bits invalidate forward facts.
+        let edits = known_edits(am.values());
+        changed += apply(am, edits);
+        metrics.count("bits.simplified", changed as u64);
+        PassOutcome::from(changed != 0)
+    }
+}
+
+enum Edit {
+    Extend(Opcode, Value),
+    NarrowLoad(Type),
+    Mask(u32, ScalarConst),
+    Forward(Value),
+    Compare(IntCC, usize, Value, Int),
+}
+
+fn apply(am: &mut AnalysisManager<'_>, edits: Vec<(Inst, Edit)>) -> usize {
+    let count = edits.len();
+    if count != 0 {
+        let f = am.function_mut();
+        for (inst, edit) in edits {
+            edit.apply(f, inst);
+        }
+    }
+    count
+}
+
+impl Edit {
+    fn apply(self, f: &mut FuncBody, inst: Inst) {
+        match self {
+            Self::Extend(op, arg) => f.edit().replace_inst(inst, |w| w.unary(op, arg)),
+            Self::NarrowLoad(ty) => {
+                let InstView::Load { ptr, offset, flags } = f.dfg().inst(inst) else {
+                    unreachable!()
+                };
+                let load = f
+                    .edit()
+                    .insert_before(inst, |w| w.load(ptr, offset, flags), &[ty]);
+                let value = f.dfg().first_result(load).unwrap();
+                f.edit()
+                    .replace_inst(inst, |w| w.unary(Opcode::ExtendU, value));
+            }
+            Self::Mask(index, literal) => {
+                let replacement = f.edit().constant(literal.into());
+                f.edit().set_operand(inst, index, replacement);
+            }
+            Self::Forward(value) => f.edit().replace_results(inst, &[value]),
+            Self::Compare(kind, index, original, literal) => {
+                let other = f.edit().constant(literal.into());
+                let mut args = [other; 2];
+                args[index] = original;
+                f.edit().replace_inst(inst, |w| w.int_compare(kind, args));
+            }
+        }
+    }
+}
+
+fn demanded_edits(f: &FuncBody, insts: &[Inst], little_endian: bool) -> Vec<(Inst, Edit)> {
+    let mut edits = Vec::new();
+    let demanded = demands(f, insts);
+    for &inst in insts {
+        let Some(result) = f.dfg().first_result(inst) else {
+            continue;
+        };
+        let used = demanded[result];
+        match f.dfg().inst(inst) {
+            // Zero extension allows unsigned loads when no sign copies are observed.
+            InstView::Unary {
                 opcode: Opcode::ExtendS,
                 arg,
                 ..
-            } = f.dfg().inst(inst)
-                && matches!(
-                    f.dfg().value_type(arg),
-                    veloc_mir::Type::I8 | veloc_mir::Type::I16
-                )
-                && let Some(result) = f.dfg().first_result(inst)
-                && demanded[result] & !width_mask(f, arg) == 0
+            } if matches!(f.dfg().value_type(arg), Type::I8 | Type::I16)
+                && used & !width_mask(f, arg) == 0 =>
             {
-                // The narrow value's sign copies are unobserved. Zero extension
-                // allows unsigned loads to supply the value directly and gives
-                // subsequent bitwise simplification precise high-zero facts.
-                f.edit()
-                    .replace_inst(inst, |w| w.unary(Opcode::ExtendU, arg));
-                changed += 1;
+                edits.push((inst, Edit::Extend(Opcode::ExtendU, arg)));
             }
-        }
-        for &inst in &insts {
-            let view = f.dfg().inst(inst);
-            let veloc_mir::InstView::Load { ptr, offset, flags } = view else {
-                continue;
-            };
-            if flags.is_volatile() {
-                continue;
-            }
-            let result = f.dfg().first_result(inst).unwrap();
-            let width = width_mask(f, result);
-            let used = demanded[result];
-            if width == 0 || used == 0 {
-                continue;
-            }
-            let narrowed = if used <= 0xff && width > 0xff {
-                Some(veloc_mir::Type::I8)
-            } else if used <= 0xffff && width > 0xffff {
-                Some(veloc_mir::Type::I16)
-            } else if used <= 0xffff_ffff && width > 0xffff_ffff {
-                Some(veloc_mir::Type::I32)
-            } else {
-                None
-            };
-            let Some(ty) = narrowed else { continue };
-            // Low bits occupy the first bytes only on little-endian targets.
-            if !config.data_layout.little_endian {
-                continue;
-            }
-            let load = f
-                .edit()
-                .insert_before(inst, |w| w.load(ptr, offset, flags), &[ty]);
-            let value = f.dfg().first_result(load).unwrap();
-            f.edit()
-                .replace_inst(inst, |w| w.unary(Opcode::ExtendU, value));
-            changed += 1;
-        }
-        // Bitwise constants only need to preserve bits observed by the users.
-        for &inst in &insts {
-            if !matches!(
-                f.dfg().opcode(inst),
-                Opcode::IAnd | Opcode::IOr | Opcode::IXor
-            ) {
-                continue;
-            }
-            let Some(result) = f.dfg().first_result(inst) else {
-                continue;
-            };
-            let mask = demanded[result];
-            if width_mask(f, result) == 0 || mask == 0 {
-                continue;
-            }
-            let operands = f.dfg().operands(inst).to_vec();
-            for (index, value) in operands.into_iter().enumerate() {
-                let Some(bits) = constant(f, value) else {
+            // Only on little-endian targets do low bits occupy the first bytes.
+            InstView::Load { flags, .. } if little_endian && !flags.is_volatile() && used != 0 => {
+                let width = width_mask(f, result);
+                let ty = if used <= 0xff && width > 0xff {
+                    Type::I8
+                } else if used <= 0xffff && width > 0xffff {
+                    Type::I16
+                } else if used <= 0xffff_ffff && width > 0xffff_ffff {
+                    Type::I32
+                } else {
                     continue;
                 };
-                if bits & mask != bits {
-                    let ty = f.dfg().value_type(value);
-                    let replacement = f
-                        .edit()
-                        .constant(ScalarConst::from_bits(ty, bits & mask).unwrap().into());
-                    f.edit().set_operand(inst, index as u32, replacement);
-                    changed += 1;
+                edits.push((inst, Edit::NarrowLoad(ty)));
+            }
+            InstView::Binary {
+                opcode: Opcode::IAnd | Opcode::IOr | Opcode::IXor,
+                args,
+                ..
+            } if used != 0 && width_mask(f, result) != 0 => {
+                for (index, &value) in args.iter().enumerate() {
+                    if let Some(bits) = constant(f, value)
+                        && bits & used != bits
+                    {
+                        let ty = f.dfg().value_type(value);
+                        let literal = ScalarConst::from_bits(ty, bits & used).unwrap();
+                        edits.push((inst, Edit::Mask(index as u32, literal)));
+                    }
                 }
             }
+            _ => {}
         }
-        let facts = known_bits(f, &insts);
-        // Apply consumers first so replacing a producer also updates the new
-        // uses created by its consumers' replacements.
-        for &inst in insts.iter().rev() {
-            if simplify_conversions(f, inst, &facts) {
-                changed += 1;
+    }
+    edits
+}
+
+fn known_edits(mut query: ValueQuery<'_>) -> Vec<(Inst, Edit)> {
+    let f = query.function();
+    let mut edits = Vec::new();
+    // A definition dominates its uses even when MIR layout is not topological.
+    // Rewrite consumers before erasing any producer referenced by a saved edit.
+    for block in f.cfg().compute_post_order(f.entry_block()) {
+        if !query.is_executable(block) {
+            continue;
+        }
+        for inst in f.layout().block_insts(block).rev() {
+            if let Some(edit) = conversion(f, inst, |v| query.known_bits_at(v, inst)) {
+                edits.push((inst, edit));
                 continue;
             }
             let opcode = f.dfg().opcode(inst);
@@ -155,9 +191,9 @@ impl FunctionPass for BitsPass {
             let [lhs, rhs] = *f.dfg().operands(inst) else {
                 unreachable!()
             };
-            for (value, other) in [(lhs, rhs), (rhs, lhs)] {
-                let a = fact(f, &facts, value);
-                let b = fact(f, &facts, other);
+            let a = query.known_bits_at(lhs, inst);
+            let b = query.known_bits_at(rhs, inst);
+            for (value, a, b) in [(lhs, a, b), (rhs, b, a)] {
                 let unchanged = match opcode {
                     Opcode::IAnd => (a.zero | b.one) & demand == demand,
                     Opcode::IOr => (a.one | b.zero) & demand == demand,
@@ -165,32 +201,23 @@ impl FunctionPass for BitsPass {
                     _ => unreachable!(),
                 };
                 if unchanged {
-                    f.edit().replace_all_uses(result, value);
-                    changed += 1;
+                    edits.push((inst, Edit::Forward(value)));
                     break;
                 }
             }
         }
-        metrics.count("bits.simplified", changed);
-        PassOutcome::from(changed != 0)
     }
+    edits
 }
 
-fn simplify_conversions(
-    f: &mut FuncBody,
-    inst: Inst,
-    facts: &SecondaryMap<Value, KnownBits>,
-) -> bool {
-    use veloc_mir::{InstView, Int, IntCC};
+fn conversion(f: &FuncBody, inst: Inst, mut known: impl FnMut(Value) -> KnownBits) -> Option<Edit> {
     match f.dfg().inst(inst) {
         InstView::Unary {
             opcode: op @ (Opcode::ExtendS | Opcode::ExtendU),
             arg,
             ..
         } => {
-            let Some(def) = f.dfg().value_inst(arg) else {
-                return false;
-            };
+            let def = f.dfg().value_inst(arg)?;
             if let InstView::Unary {
                 opcode: inner @ (Opcode::ExtendS | Opcode::ExtendU),
                 arg: original,
@@ -198,8 +225,7 @@ fn simplify_conversions(
             } = f.dfg().inst(def)
                 && (inner == op || inner == Opcode::ExtendU)
             {
-                f.edit().replace_inst(inst, |w| w.unary(inner, original));
-                return true;
+                return Some(Edit::Extend(inner, original));
             }
             let InstView::Unary {
                 opcode: Opcode::Wrap,
@@ -207,17 +233,17 @@ fn simplify_conversions(
                 ..
             } = f.dfg().inst(def)
             else {
-                return false;
+                return None;
             };
             let result = f.dfg().first_result(inst).unwrap();
             let from = f.dfg().value_type(original);
             let to = f.dfg().value_type(result);
             if to.element_bits() < from.element_bits() {
-                return false;
+                return None;
             }
             let narrow = width_mask(f, arg);
             let high = width_mask(f, original) & !narrow;
-            let known = fact(f, facts, original);
+            let known = known(original);
             let sign = (narrow >> 1) + 1;
             let unchanged = if op == Opcode::ExtendU {
                 known.zero & high == high
@@ -226,14 +252,13 @@ fn simplify_conversions(
                 known.zero & required == required || known.one & required == required
             };
             if !unchanged {
-                return false;
+                return None;
             }
             if from == to {
-                f.edit().replace_results(inst, &[original]);
+                Some(Edit::Forward(original))
             } else {
-                f.edit().replace_inst(inst, |w| w.unary(op, original));
+                Some(Edit::Extend(op, original))
             }
-            true
         }
         InstView::IntCompare { kind, args } => {
             let (kind, args) = (kind, *args);
@@ -255,7 +280,7 @@ fn simplify_conversions(
                 // A nonnegative value fitting the signed narrow domain has the
                 // same order after either signed or unsigned promotion.
                 let required = width_mask(f, original) & !(width_mask(f, args[index]) >> 1);
-                if fact(f, facts, original).zero & required != required {
+                if known(original).zero & required != required {
                     continue;
                 }
                 let signed = matches!(kind, IntCC::LtS | IntCC::LeS | IntCC::GtS | IntCC::GeS);
@@ -266,18 +291,11 @@ fn simplify_conversions(
                     literal.to_bits()
                 };
                 let literal = Int::from_bits(f.dfg().value_type(original), bits).unwrap();
-                let other = f.edit().constant(literal.into());
-                let args = if index == 0 {
-                    [original, other]
-                } else {
-                    [other, original]
-                };
-                f.edit().replace_inst(inst, |w| w.int_compare(kind, args));
-                return true;
+                return Some(Edit::Compare(kind, index, original, literal));
             }
-            false
+            None
         }
-        _ => false,
+        _ => None,
     }
 }
 

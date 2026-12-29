@@ -17,6 +17,15 @@ pub enum Fact {
 }
 
 impl Fact {
+    /// Return the new lattice value only when its users need another visit.
+    pub(super) fn join_changed(self, input: Self) -> Option<Self> {
+        if self == Self::Varying || input == Self::Unknown {
+            return None;
+        }
+        let next = self.join(input);
+        (next != self).then_some(next)
+    }
+
     /// Merge facts for the same MIR type, as guaranteed by SSA and Select.
     pub fn join(self, other: Self) -> Self {
         match (self, other) {
@@ -27,13 +36,17 @@ impl Fact {
                     debug_assert_eq!(a.ty, b.ty);
                     let left = self.bits();
                     let right = other.bits();
-                    Self::integer(
-                        a.union(&b),
-                        KnownBits {
-                            zero: left.zero & right.zero,
-                            one: left.one & right.one,
-                        },
-                    )
+                    let range = a.union(&b);
+                    let bits = KnownBits {
+                        zero: left.zero & right.zero,
+                        one: left.one & right.one,
+                    };
+                    // A repeated input can already be covered by the current
+                    // fact. Avoid normalizing the same interval and bits again.
+                    if range == a && bits == left {
+                        return self;
+                    }
+                    Self::integer(range, bits)
                 }
                 _ => Self::Varying,
             },

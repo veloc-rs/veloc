@@ -1,9 +1,9 @@
 //! Scoped path constraints. Empty intersections reject a path; they are never
 //! published as SCCP's Unknown. Undo records keep sibling paths independent.
-use super::{Fact, range::IntRange};
+use super::{Fact, ValueQuery, range::IntRange};
 use alloc::vec::Vec;
 use hashbrown::HashMap;
-use veloc_mir::{EdgeRef, InstView, IntCC, ScalarConst, Value, dfg::DataFlowGraph};
+use veloc_mir::{EdgeRef, InstView, IntCC, ScalarConst, Value};
 
 enum Undo {
     Value(Value, Option<Value>),
@@ -11,15 +11,25 @@ enum Undo {
     Comparison,
 }
 
-#[derive(Default)]
-pub struct PathFacts {
+pub struct PathFacts<'q, 'f> {
+    base: &'q ValueQuery<'f>,
     values: HashMap<Value, Value>,
     facts: HashMap<Value, Fact>,
     comparisons: Vec<(IntCC, [Value; 2])>,
     undo: Vec<Undo>,
 }
 
-impl PathFacts {
+impl<'q, 'f> PathFacts<'q, 'f> {
+    pub fn new(base: &'q ValueQuery<'f>) -> Self {
+        Self {
+            base,
+            values: HashMap::new(),
+            facts: HashMap::new(),
+            comparisons: Vec::new(),
+            undo: Vec::new(),
+        }
+    }
+
     pub fn checkpoint(&self) -> usize {
         self.undo.len()
     }
@@ -39,12 +49,13 @@ impl PathFacts {
         }
     }
 
-    pub fn fact(&self, dfg: &DataFlowGraph, value: Value) -> Fact {
+    /// Path refinements shadow the global fixed point until restore().
+    pub fn fact(&self, value: Value) -> Fact {
         let value = self.resolve(value);
-        if let Some(c) = dfg.as_scalar_const(value) {
-            return Fact::Constant(c);
-        }
-        self.facts.get(&value).copied().unwrap_or(Fact::Varying)
+        self.facts
+            .get(&value)
+            .copied()
+            .unwrap_or_else(|| self.base.fact(value))
     }
 
     fn record(&mut self, value: Value, fact: Fact) {
@@ -58,21 +69,21 @@ impl PathFacts {
         self.record(self.resolve(value), Fact::Constant(literal));
     }
 
-    pub fn refine(&mut self, dfg: &DataFlowGraph, value: Value, allowed: IntRange) -> bool {
+    pub fn refine(&mut self, value: Value, allowed: IntRange) -> bool {
         let value = self.resolve(value);
-        let range = self
-            .fact(dfg, value)
-            .range(dfg.value_type(value))
-            .unwrap()
-            .intersect(&allowed);
+        let fact = self.fact(value);
+        let Some(current) = fact.range(allowed.ty) else {
+            return true;
+        };
+        let range = current.intersect(&allowed);
         if range.is_empty() {
             return false;
         }
-        self.record(value, range.fact());
+        self.record(value, Fact::integer(range, fact.bits()));
         true
     }
 
-    pub fn comparison(&self, dfg: &DataFlowGraph, kind: IntCC, args: [Value; 2]) -> Option<bool> {
+    pub fn comparison(&self, kind: IntCC, args: [Value; 2]) -> Option<bool> {
         let args = args.map(|v| self.resolve(v));
         // Resolve saved operands at query time: later equalities may add aliases.
         for &(known, operands) in self.comparisons.iter().rev() {
@@ -88,48 +99,52 @@ impl PathFacts {
                 return Some(answer);
             }
         }
-        let [a, b] = args.map(|v| self.fact(dfg, v).range(dfg.value_type(v)));
+        let dfg = self.base.function().dfg();
+        let [a, b] = args.map(|v| self.fact(v).range(dfg.value_type(v)));
         a?.compare(kind, &b?)
     }
 
     /// Facts are scoped to an edge occurrence, including parallel table cases.
-    pub fn assume_edge(&mut self, dfg: &DataFlowGraph, edge: EdgeRef) -> bool {
+    pub fn assume_edge(&mut self, edge: EdgeRef) -> bool {
+        let dfg = self.base.function().dfg();
         match dfg.inst(edge.inst) {
-            InstView::Br { condition, .. } => self.assume(dfg, condition, edge.index == 0),
+            InstView::Br { condition, .. } => self.assume(condition, edge.index == 0),
             InstView::BrTable { index, .. } => {
                 let constraint = super::edges::constraint(dfg, edge, index).unwrap();
-                self.refine(dfg, index, constraint)
+                self.refine(index, constraint)
             }
             _ => true,
         }
     }
 
-    fn assume(&mut self, dfg: &DataFlowGraph, condition: Value, truth: bool) -> bool {
-        if let Some(c) = self.fact(dfg, condition).constant()
+    fn assume(&mut self, condition: Value, truth: bool) -> bool {
+        if let Some(c) = self.fact(condition).constant()
             && (c.to_bits() != 0) != truth
         {
             return false;
         }
         self.bind_constant(condition, truth.into());
 
-        let Some(InstView::IntCompare { kind, args }) = dfg.value_inst_view(condition) else {
+        let Some(InstView::IntCompare { kind, args }) =
+            self.base.function().dfg().value_inst_view(condition)
+        else {
             return true;
         };
         let kind = if truth { kind } else { kind.complement() };
         let args = args.map(|v| self.resolve(v));
         let [lhs, rhs] = args;
-        if self.comparison(dfg, kind, args) == Some(false) {
+        if self.comparison(kind, args) == Some(false) {
             return false;
         }
         for (value, other, predicate) in [(lhs, rhs, kind), (rhs, lhs, kind.swap())] {
-            if let Some(c) = self.fact(dfg, other).constant()
+            if let Some(c) = self.fact(other).constant()
                 && let Some(allowed) = IntRange::constraint(predicate, c)
-                && !self.refine(dfg, value, allowed)
+                && !self.refine(value, allowed)
             {
                 return false;
             }
         }
-        if kind == IntCC::Eq && !self.bind_equal(dfg, lhs, rhs) {
+        if kind == IntCC::Eq && !self.bind_equal(lhs, rhs) {
             return false;
         }
         self.comparisons.push((kind, args));
@@ -137,8 +152,9 @@ impl PathFacts {
         true
     }
 
-    fn bind_equal(&mut self, dfg: &DataFlowGraph, lhs: Value, rhs: Value) -> bool {
-        let [a, b] = [lhs, rhs].map(|v| self.fact(dfg, v).range(dfg.value_type(v)));
+    fn bind_equal(&mut self, lhs: Value, rhs: Value) -> bool {
+        let dfg = self.base.function().dfg();
+        let [a, b] = [lhs, rhs].map(|v| self.fact(v).range(dfg.value_type(v)));
         let common = a.zip(b).map(|(a, b)| a.intersect(&b));
         if common.as_ref().is_some_and(IntRange::is_empty) {
             return false;
@@ -154,7 +170,7 @@ impl PathFacts {
         };
         self.bind(value, representative);
         if let Some(common) = common {
-            self.refine(dfg, representative, common);
+            self.refine(representative, common);
         }
         true
     }

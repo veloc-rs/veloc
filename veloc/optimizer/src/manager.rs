@@ -81,6 +81,8 @@ impl PassManager {
         pm.add_function_pass(crate::passes::rotate::RotatePass);
         // Revisit memory accesses after address canonicalization and loop rewrites.
         pm.add_function_pass(crate::passes::MemoryPass);
+        // Keep contextual rewrites adjacent so read-only passes share the solve.
+        pm.add_function_pass(crate::passes::cvp::CvpPass);
         pm.add_function_pass(crate::passes::bits::BitsPass);
         pm.add_function_pass(crate::passes::predicates::PredicatePass);
         pm.add_function_pass(crate::passes::threading::ThreadingPass);

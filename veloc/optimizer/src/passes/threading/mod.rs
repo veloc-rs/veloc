@@ -71,20 +71,29 @@ impl FunctionPass for ThreadingPass {
     }
     fn run(&self, am: &mut AnalysisManager<'_>, _: &OptConfig, profile: &Profile) -> PassOutcome {
         let decls = am.decls();
-        let f = am.function_mut();
-        // Dead blocks need not obey inter-block dominance. Remove them before
-        // tracing live definitions backward through predecessor edges.
-        let (mut changed, _) = f.edit().remove_unreachable();
-        let bypassed = trace::run(f, decls);
-        profile.count("threading.bypassed", bypassed);
-        if bypassed != 0 {
-            changed = true;
+        let (redirects, dead) = {
+            let query = am.values();
+            let redirects = trace::collect(&query, decls);
+            let f = query.function();
+            // Unreachable definitions need not dominate their uses. Remove dead
+            // blocks before walking parameter chains for specialization.
+            let dead = redirects.is_empty()
+                && f.cfg().blocks().iter().any(|&b| !query.is_executable(b))
+                && f.cfg().compute_post_order(f.entry_block()).len() < f.cfg().blocks().len();
+            (redirects, dead)
+        };
+        let mut changed = dead || !redirects.is_empty();
+        if changed {
+            let f = am.function_mut();
+            let bypassed = redirects.into_iter().map(|r| r.apply(f)).sum();
+            profile.count("threading.bypassed", bypassed);
             f.edit().remove_unreachable();
         }
-        let mut states = state_parameters(f);
+        let mut states = state_parameters(am.function());
         if states.is_empty() {
             return PassOutcome::from(changed);
         }
+        let f = am.function_mut();
         let initial = f
             .layout()
             .block_order()

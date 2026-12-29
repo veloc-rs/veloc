@@ -16,29 +16,7 @@ pub struct ValueFacts {
 
 impl ValueFacts {
     pub(in crate::analysis) fn compute(f: &FuncBody, profile: &Profile) -> Self {
-        let mut solver = Solver {
-            f,
-            facts: Self::default(),
-            extensions: SecondaryMap::new(),
-            incoming: SecondaryMap::new(),
-            queued: SecondaryMap::new(),
-            work: VecDeque::new(),
-            evaluations: 0,
-            updates: 0,
-        };
-        solver.activate(f.entry_block());
-        while let Some(inst) = solver.work.pop_front() {
-            solver.queued[inst] = false;
-            if f.dfg().opcode(inst).is_terminator() {
-                solver.visit_terminator(inst);
-            } else {
-                solver.evaluations += 1;
-                solver.visit_inst(inst);
-            }
-        }
-        profile.count("sccp.evaluations", solver.evaluations);
-        profile.count("sccp.updates", solver.updates);
-        solver.facts
+        Solver::new(f).solve(profile)
     }
 
     pub fn is_executable(&self, block: Block) -> bool {
@@ -89,42 +67,64 @@ struct Solver<'f> {
     facts: ValueFacts,
     extensions: SecondaryMap<Value, usize>,
     incoming: SecondaryMap<Block, usize>,
-    queued: SecondaryMap<Inst, bool>,
+    // Only popped instructions may be rescheduled. Both unreachable and
+    // already queued instructions stay false.
+    ready: SecondaryMap<Inst, bool>,
     work: VecDeque<Inst>,
     evaluations: u64,
     updates: u64,
 }
 
-impl Solver<'_> {
-    fn enqueue(&mut self, inst: Inst) {
-        if !self.queued[inst] {
-            self.queued[inst] = true;
-            self.work.push_back(inst);
+impl<'f> Solver<'f> {
+    fn new(f: &'f FuncBody) -> Self {
+        Self {
+            f,
+            facts: ValueFacts::default(),
+            extensions: SecondaryMap::new(),
+            incoming: SecondaryMap::new(),
+            ready: SecondaryMap::new(),
+            work: VecDeque::new(),
+            evaluations: 0,
+            updates: 0,
         }
+    }
+
+    fn solve(mut self, profile: &Profile) -> ValueFacts {
+        self.activate(self.f.entry_block());
+        while let Some(inst) = self.work.pop_front() {
+            // A self-loop can wake its own terminator during propagation.
+            self.ready[inst] = true;
+            if self.f.dfg().opcode(inst).is_terminator() {
+                self.visit_terminator(inst);
+            } else {
+                self.evaluations += 1;
+                self.visit_inst(inst);
+            }
+        }
+        profile.count("sccp.evaluations", self.evaluations);
+        profile.count("sccp.updates", self.updates);
+        self.facts
     }
 
     fn activate(&mut self, block: Block) {
         if self.facts.edges.enter(self.f, block) {
-            for inst in self.f.layout().block_insts(block) {
-                self.enqueue(inst);
-            }
+            self.work.extend(self.f.layout().block_insts(block));
         }
     }
 
-    fn update(&mut self, value: Value, fact: Fact) {
-        let old = self.facts.values[value];
-        if old == Fact::Varying || fact == Fact::Unknown {
-            return;
+    fn update(&mut self, value: Value, input: Fact) {
+        if let Some(next) = self.facts.values[value].join_changed(input) {
+            self.publish(value, next);
         }
-        let mut next = old.join(fact);
-        if next == old {
+    }
+
+    fn update_param(&mut self, block: Block, value: Value, input: Fact) {
+        let Some(mut next) = self.facts.values[value].join_changed(input) else {
             return;
-        }
+        };
         // Loop feedback passes through parameters. Allow one range extension
         // per executable incoming occurrence plus one repeat before widening.
-        if matches!(next, Fact::Integer { .. })
-            && let ValueDef::BlockParam(block, _) = self.f.dfg().value_def(value)
-        {
+        if matches!(next, Fact::Integer { .. }) {
             let extensions = &mut self.extensions[value];
             if *extensions > self.incoming[block] {
                 next = Fact::Varying;
@@ -132,39 +132,33 @@ impl Solver<'_> {
                 *extensions += 1;
             }
         }
+        self.publish(value, next);
+    }
+
+    fn publish(&mut self, value: Value, next: Fact) {
         self.facts.values[value] = next;
         self.updates += 1;
         for site in self.f.dfg().uses(value) {
             let inst = site.inst();
-            if self
-                .f
-                .layout()
-                .inst_block(inst)
-                .is_some_and(|b| self.facts.is_executable(b))
-            {
-                self.enqueue(inst);
+            if self.ready[inst] {
+                self.ready[inst] = false;
+                self.work.push_back(inst);
             }
         }
     }
 
     fn visit_terminator(&mut self, inst: Inst) {
-        let dfg = self.f.dfg();
-        let source = self.f.layout().inst_block(inst).unwrap();
-        let view = dfg.inst(inst);
-        let selector = edges::selector_fact(view, |v| self.facts.fact(self.f, v));
-        let mut edges = dfg.edges(inst);
-        let mut next = 0;
-        for index in edges::executable_successors(view, selector) {
-            let (reference, edge) = edges.nth(index - next).unwrap();
-            next = index + 1;
+        let f = self.f;
+        let source = f.layout().inst_block(inst).unwrap();
+        for (reference, edge) in edges::executable_edges(f, inst, &self.facts) {
             if self.facts.edges.activate(source, reference.index) {
                 self.incoming[edge.block] += 1;
                 self.activate(edge.block);
             }
             // Previously activated edges can carry new argument facts.
-            for (&param, &arg) in dfg.block_params(edge.block).iter().zip(edge.args) {
-                let input = self.facts.fact_on_edge(self.f, arg, reference);
-                self.update(param, input);
+            for (&param, &arg) in f.dfg().block_params(edge.block).iter().zip(edge.args) {
+                let input = self.facts.fact_on_edge(f, arg, reference);
+                self.update_param(edge.block, param, input);
             }
         }
     }
@@ -177,11 +171,11 @@ impl Solver<'_> {
             return;
         }
         let args = dfg.operands(inst);
-        let opcode = dfg.opcode(inst);
         let fact = |v| self.facts.fact(f, v);
-        let next = if !rewrite::can_fold(opcode) {
+        let next = if !rewrite::can_fold(dfg.opcode(inst)) {
             Fact::Varying
-        } else if let Some(folds) = rewrite::fold_inst(dfg, inst, |v| fact(v).constant()) {
+        } else if let Some(folds) = rewrite::fold_with_args(dfg, inst, args, |v| fact(v).constant())
+        {
             for (&value, fold) in results.iter().zip(folds) {
                 let result = match fold {
                     Fold::Operand(i) => self.facts.fact(f, args[i]),
@@ -190,15 +184,8 @@ impl Solver<'_> {
                 self.update(value, result);
             }
             return;
-        } else if opcode == Opcode::Select {
-            // A pending arm must not suppress facts from the other arm.
-            fact(args[0]).select(fact(args[1]), fact(args[2]))
-        } else if args.iter().any(|&v| fact(v) == Fact::Unknown) {
-            Fact::Unknown
-        } else if let &[value] = results {
-            evaluate(f, inst, value, fact)
         } else {
-            Fact::Varying
+            evaluate(f, inst, fact)
         };
         for &value in results {
             self.update(value, next);
@@ -206,8 +193,21 @@ impl Solver<'_> {
     }
 }
 
-fn evaluate(f: &FuncBody, inst: Inst, result: Value, fact: impl Fn(Value) -> Fact) -> Fact {
+/// Infer a result when the generated folds cannot decide it.
+fn evaluate(f: &FuncBody, inst: Inst, fact: impl Fn(Value) -> Fact) -> Fact {
     let dfg = f.dfg();
+    let args = dfg.operands(inst);
+    // A pending arm must not suppress facts from the other arm.
+    if dfg.opcode(inst) == Opcode::Select {
+        return fact(args[0]).select(fact(args[1]), fact(args[2]));
+    }
+    if args.iter().any(|&v| fact(v) == Fact::Unknown) {
+        return Fact::Unknown;
+    }
+    // Multi-result operations may still fold once all inputs arrive.
+    let &[result] = dfg.inst_results(inst) else {
+        return Fact::Varying;
+    };
     if let InstView::IntCompare { kind, args } = dfg.inst(inst)
         && matches!(kind, veloc_mir::IntCC::Eq | veloc_mir::IntCC::Ne)
     {

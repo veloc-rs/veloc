@@ -7,6 +7,7 @@ use veloc_mir::Block;
 pub mod affine;
 pub mod bits;
 pub mod cse;
+pub mod cvp;
 pub mod dce;
 pub mod expression;
 pub mod if_conversion;

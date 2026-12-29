@@ -18,10 +18,6 @@ pub(super) fn fact(
     }
 }
 
-pub(super) fn known_bits(f: &FuncBody, insts: &[Inst]) -> SecondaryMap<Value, KnownBits> {
-    known_bits_with_returns(f, insts, &SecondaryMap::new())
-}
-
 pub(super) fn known_bits_with_returns(
     f: &FuncBody,
     insts: &[Inst],

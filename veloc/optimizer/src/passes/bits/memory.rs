@@ -1,5 +1,6 @@
 //! Narrow read/modify/write updates when the omitted bytes are unchanged.
-use super::{constant, fact, known_bits, width_mask};
+use super::{constant, width_mask};
+use crate::analysis::value::ValueQuery;
 use veloc_mir::{FuncBody, FuncDecls, Inst, InstView, Opcode, Type, Value};
 
 /// Strip casts that retain the requested low bits.
@@ -23,9 +24,19 @@ fn low_bits(f: &FuncBody, mut value: Value, bits: u32) -> Value {
     value
 }
 
-pub(super) fn narrow_stores(f: &mut FuncBody, decls: &FuncDecls, insts: &[Inst]) -> u64 {
-    let facts = known_bits(f, insts);
-    let mut changed = 0;
+pub(super) struct NarrowStore {
+    inst: Inst,
+    updated: Value,
+    ty: Type,
+}
+
+pub(super) fn narrow_stores(
+    mut query: ValueQuery<'_>,
+    decls: &FuncDecls,
+    insts: &[Inst],
+) -> Vec<NarrowStore> {
+    let f = query.function();
+    let mut edits = Vec::new();
     for &store in insts {
         let store_view = f.dfg().inst(store);
         let InstView::Store {
@@ -37,7 +48,7 @@ pub(super) fn narrow_stores(f: &mut FuncBody, decls: &FuncDecls, insts: &[Inst])
         else {
             continue;
         };
-        if flags.is_volatile() {
+        if flags.is_volatile() || !query.is_executable(f.layout().inst_block(store).unwrap()) {
             continue;
         }
         let width = width_mask(f, value);
@@ -118,25 +129,47 @@ pub(super) fn narrow_stores(f: &mut FuncBody, decls: &FuncDecls, insts: &[Inst])
             let narrow = [Type::I8, Type::I16, Type::I32].into_iter().find(|&ty| {
                 let low = u64::MAX >> (64 - ty.element_bits().unwrap());
                 let high = width & !low;
-                low < width && mask & width == high && fact(f, &facts, updated).zero & high == high
+                low < width
+                    && mask & width == high
+                    && query.known_bits_at(updated, store).zero & high == high
             });
             let Some(ty) = narrow else { continue };
-            let replacement = extract_load(f, updated, ty).unwrap_or_else(|| {
-                if f.dfg().value_type(updated) == ty {
-                    return updated;
-                }
-                let cast = f
-                    .edit()
-                    .insert_before(store, |w| w.unary(Opcode::Wrap, updated), &[ty]);
-                f.dfg().first_result(cast).unwrap()
+            edits.push(NarrowStore {
+                inst: store,
+                updated,
+                ty,
             });
-            f.edit()
-                .replace_inst(store, |w| w.store(ptr, replacement, offset, flags));
-            changed += 1;
             break;
         }
     }
-    changed
+    edits
+}
+
+impl NarrowStore {
+    pub(super) fn apply(self, f: &mut FuncBody) {
+        let Self {
+            inst: store,
+            updated,
+            ty,
+        } = self;
+        let InstView::Store {
+            ptr, offset, flags, ..
+        } = f.dfg().inst(store)
+        else {
+            unreachable!()
+        };
+        let replacement = extract_load(f, updated, ty).unwrap_or_else(|| {
+            if f.dfg().value_type(updated) == ty {
+                return updated;
+            }
+            let cast = f
+                .edit()
+                .insert_before(store, |w| w.unary(Opcode::Wrap, updated), &[ty]);
+            f.dfg().first_result(cast).unwrap()
+        });
+        f.edit()
+            .replace_inst(store, |w| w.store(ptr, replacement, offset, flags));
+    }
 }
 
 /// Reading an aligned byte slice at the original load's position avoids a

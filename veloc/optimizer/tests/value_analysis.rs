@@ -188,3 +188,68 @@ fn value_queries_share_one_solve_until_mutation() {
     assert_eq!(value(&mut am), 4);
     assert!(evaluations() > first);
 }
+
+#[test]
+fn loop_revisits_both_results_without_waking_dead_users() {
+    let mut module = ModuleParser::new()
+        .parse(
+            "local function feedback() -> i8
+             block0():
+               seed: i8 = iadd i8(126), i8(1)
+               br bool(true), block1(seed), block3()
+             block1(x: i8):
+               (sum: i8, overflow: bool) = iadd-with-overflow x, i8(1)
+               br overflow, block1(sum), block2(sum)
+             block2(result: i8):
+               return result
+             block3():
+               dead: i8 = ineg seed
+               jump block2(dead)",
+        )
+        .unwrap();
+    module.validate().unwrap();
+    let body = module.body_mut(FuncId(0)).unwrap();
+    let decls = Default::default();
+    let mut am = AnalysisManager::new(body, &decls);
+    let query = am.values();
+    let f = query.function();
+    let add = f.layout().first_inst(Block(1)).unwrap();
+    // The first iteration overflows. The backedge then changes both results.
+    assert_eq!(active_edges(&query, f.terminator(Block(1))), [0, 1]);
+    for &result in f.dfg().inst_results(add) {
+        assert!(matches!(query.fact(result), Fact::Varying));
+    }
+    let dead = f.layout().first_inst(Block(3)).unwrap();
+    assert!(!query.is_executable(Block(3)));
+    assert!(matches!(
+        query.fact(f.dfg().first_result(dead).unwrap()),
+        Fact::Unknown
+    ));
+}
+
+#[test]
+fn self_loop_wakes_its_terminator_when_only_known_bits_change() {
+    let mut module = ModuleParser::new()
+        .parse(
+            "local function dispatch() -> i32
+             block0():
+               jump block1(i32(0))
+             block1(index: i32):
+               br-table index, [block1(i32(2)), block2(), block1(i32(1))], block3()
+             block2():
+               return i32(1)
+             block3():
+               return i32(0)",
+        )
+        .unwrap();
+    module.validate().unwrap();
+    let body = module.body_mut(FuncId(0)).unwrap();
+    let decls = Default::default();
+    let mut am = AnalysisManager::new(body, &decls);
+    let term = am.function().terminator(Block(1));
+    let query = am.values();
+    // 0 and 2 establish the full interval but exclude odd values. Adding 1
+    // must requeue the same terminator even though neither bound changes.
+    assert_eq!(active_edges(&query, term), [0, 1, 2]);
+    assert!(!query.is_executable(Block(3)));
+}

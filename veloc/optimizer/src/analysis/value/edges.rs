@@ -1,10 +1,12 @@
-use super::{Fact, range::IntRange};
+use super::{Fact, ValueFacts, range::IntRange};
 use bitvec::vec::BitVec;
 use core::num::NonZeroUsize;
 use cranelift_entity::SecondaryMap;
-use veloc_mir::{Block, EdgeRef, FuncBody, InstView, IntCC, Value, dfg::DataFlowGraph};
+use veloc_mir::{
+    Block, EdgeRef, FuncBody, Inst, InstView, IntCC, Successor, Value, dfg::DataFlowGraph,
+};
 
-pub(super) fn selector_fact(view: InstView<'_>, mut fact: impl FnMut(Value) -> Fact) -> Fact {
+fn selector_fact(view: InstView<'_>, mut fact: impl FnMut(Value) -> Fact) -> Fact {
     match view {
         InstView::Br { condition, .. } => fact(condition),
         InstView::BrTable { index, .. } => fact(index),
@@ -14,10 +16,7 @@ pub(super) fn selector_fact(view: InstView<'_>, mut fact: impl FnMut(Value) -> F
 
 /// Yield positions in storage order. Clamping the upper bound includes the
 /// default slot exactly when the index can exceed the last explicit case.
-pub(super) fn executable_successors(
-    view: InstView<'_>,
-    selector: Fact,
-) -> impl Iterator<Item = usize> {
+fn executable_successors(view: InstView<'_>, selector: Fact) -> impl Iterator<Item = usize> {
     let mut filter = None;
     let indices = match (view, selector) {
         (_, Fact::Unknown) => 0..0,
@@ -49,6 +48,24 @@ fn successor_count(view: InstView<'_>) -> usize {
         InstView::BrTable { table, .. } => table.len(),
         _ => view.successors().count(),
     }
+}
+
+/// Snapshot the selector before propagation updates the solver. Advance the
+/// MIR iterator once, including when the selected case numbers have gaps.
+pub(super) fn executable_edges<'a>(
+    f: &'a FuncBody,
+    inst: Inst,
+    facts: &ValueFacts,
+) -> impl Iterator<Item = (EdgeRef, Successor<'a>)> + use<'a> {
+    let view = f.dfg().inst(inst);
+    let selector = selector_fact(view, |v| facts.fact(f, v));
+    let mut edges = f.dfg().edges(inst);
+    let mut next = 0;
+    executable_successors(view, selector).map(move |index| {
+        let edge = edges.nth(index - next).expect("valid successor index");
+        next = index + 1;
+        edge
+    })
 }
 
 /// A unique occurrence is required even when parallel edges share a target.

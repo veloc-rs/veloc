@@ -1,27 +1,48 @@
 //! Thread an edge without cloning instructions. Facts never cross sibling edges.
-use crate::analysis::value::{PathFacts, unique_successor};
+use crate::analysis::value::{PathFacts, ValueQuery, unique_successor};
 use crate::rewrite::{self, Fold};
 use cranelift_entity::SecondaryMap;
 use smallvec::SmallVec;
-use veloc_mir::{Block, EdgeEdit, FuncBody, FuncDecls, Inst, InstView, Successor};
+use veloc_mir::{Block, EdgeEdit, FuncBody, FuncDecls, Inst, InstView, ScalarConst, Successor};
 
-pub(super) fn run(f: &mut FuncBody, decls: &FuncDecls) -> u64 {
-    let mut facts = PathFacts::default();
+pub(super) struct Redirects {
+    term: Inst,
+    edits: SmallVec<[EdgeEdit; 2]>,
+    constants: SmallVec<[(usize, usize, ScalarConst); 2]>,
+}
+
+impl Redirects {
+    pub(super) fn apply(mut self, f: &mut FuncBody) -> u64 {
+        for (edit, arg, constant) in self.constants {
+            self.edits[edit].dest.args[arg] = f.edit().constant(constant.into());
+        }
+        f.edit().apply_edge_edits(self.term, &self.edits);
+        self.edits.len() as u64
+    }
+}
+
+pub(super) fn collect(query: &ValueQuery<'_>, decls: &FuncDecls) -> Vec<Redirects> {
+    let f = query.function();
+    let mut facts = PathFacts::new(query);
     let mut seen = SecondaryMap::<Block, u64>::new();
     let mut stamp = 0;
-    let mut count = 0;
-    let mut next = f.layout().block_order().next();
-    while let Some(source) = next {
-        next = f.layout().next_block(source);
+    let mut plan = Vec::new();
+    for source in f.layout().block_order() {
+        if !query.is_executable(source) {
+            continue;
+        }
         let last = f.terminator(source);
         let mut edits = SmallVec::<[EdgeEdit; 2]>::new();
         let mut constants = SmallVec::<[_; 2]>::new();
         'edges: for (edge, dest) in f.outgoing_edges(source) {
-            if dest.block == source || f.cfg().succs(dest.block).is_empty() {
+            if !query.is_edge_executable(edge)
+                || dest.block == source
+                || f.cfg().succs(dest.block).is_empty()
+            {
                 continue;
             }
             facts.restore(0);
-            if !facts.assume_edge(f.dfg(), edge) {
+            if !facts.assume_edge(edge) {
                 continue;
             }
             stamp += 1;
@@ -46,7 +67,7 @@ pub(super) fn run(f: &mut FuncBody, decls: &FuncDecls) -> u64 {
             let mut target = current.into_owned();
             for (i, arg) in target.args.iter_mut().enumerate() {
                 *arg = facts.resolve(*arg);
-                if let Some(c) = facts.fact(f.dfg(), *arg).constant() {
+                if let Some(c) = facts.fact(*arg).constant() {
                     constants.push((edits.len(), i, c));
                 }
             }
@@ -55,21 +76,22 @@ pub(super) fn run(f: &mut FuncBody, decls: &FuncDecls) -> u64 {
                 dest: target,
             });
         }
-        // Intern constants only for accepted paths, after releasing borrowed edges.
-        for (edit, arg, constant) in constants {
-            edits[edit].dest.args[arg] = f.edit().constant(constant.into());
+        if !edits.is_empty() {
+            plan.push(Redirects {
+                term: last,
+                edits,
+                constants,
+            });
         }
-        count += edits.len() as u64;
-        f.edit().apply_edge_edits(last, &edits);
     }
-    count
+    plan
 }
 
 fn step<'a>(
     f: &'a FuncBody,
     decls: &FuncDecls,
     edge: Successor<'_>,
-    facts: &mut PathFacts,
+    facts: &mut PathFacts<'_, '_>,
 ) -> Option<Successor<'a>> {
     let block = edge.block;
     let dfg = f.dfg();
@@ -95,13 +117,13 @@ fn step<'a>(
         }
     }
 
-    let index = unique_successor(term, |v| facts.fact(dfg, v))?;
+    let index = unique_successor(term, |v| facts.fact(v))?;
     let dest = term.successors().nth(index)?;
     // A skipped definition may only reach the chosen edge via a replacement.
     for &arg in dest.args {
         let value = facts.resolve(arg);
         if dfg.value_inst(value).and_then(|i| f.layout().inst_block(i)) == Some(block)
-            && facts.fact(dfg, value).constant().is_none()
+            && facts.fact(value).constant().is_none()
         {
             return None;
         }
@@ -109,10 +131,15 @@ fn step<'a>(
     Some(dest)
 }
 
-fn fold_or_skip(f: &FuncBody, decls: &FuncDecls, inst: Inst, facts: &mut PathFacts) -> bool {
+fn fold_or_skip(
+    f: &FuncBody,
+    decls: &FuncDecls,
+    inst: Inst,
+    facts: &mut PathFacts<'_, '_>,
+) -> bool {
     let dfg = f.dfg();
     if let InstView::IntCompare { kind, args } = dfg.inst(inst)
-        && let Some(truth) = facts.comparison(dfg, kind, *args)
+        && let Some(truth) = facts.comparison(kind, *args)
     {
         facts.bind_constant(dfg.first_result(inst).unwrap(), truth.into());
         return true;
@@ -121,7 +148,7 @@ fn fold_or_skip(f: &FuncBody, decls: &FuncDecls, inst: Inst, facts: &mut PathFac
         dfg,
         inst,
         |v| facts.resolve(v),
-        |v| facts.fact(dfg, v).constant(),
+        |v| facts.fact(v).constant(),
     ) else {
         return dfg.inst(inst).can_erase(decls);
     };

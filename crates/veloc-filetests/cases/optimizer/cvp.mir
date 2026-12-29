@@ -1,0 +1,54 @@
+// ----- nonnegative-division-and-remainder
+// run: o1
+// not: idiv-s
+// not: irem-s
+// check: ishr-u
+// check: iand
+local function guarded(x: i32) -> (i32, i32)
+block0():
+  ok: bool = icmp ltu x, i32(128)
+  br ok, block1(), block2()
+block1():
+  q: i32 = idiv-s x, i32(8)
+  r: i32 = irem-s x, i32(8)
+  return q, r
+block2():
+  return i32(-1), i32(-1)
+
+// ----- truncation-toward-zero-on-the-negative-arm
+// run: execute
+// check: returned: [0xf, 0x7, 0xffffffff, 0xffffffff]
+local function main() -> (i32, i32, i32, i32)
+block0():
+  (a: i32, b: i32) = call calc(i32(127)) : (i32) -> (i32, i32)
+  (c: i32, d: i32) = call calc(i32(-9)) : (i32) -> (i32, i32)
+  return a, b, c, d
+
+local function calc(x: i32) -> (i32, i32)
+block0():
+  ok: bool = icmp ges x, i32(0)
+  br ok, block1(), block2()
+block1():
+  q: i32 = idiv-s x, i32(8)
+  r: i32 = irem-s x, i32(8)
+  return q, r
+block2():
+  q2: i32 = idiv-s x, i32(8)
+  r2: i32 = irem-s x, i32(8)
+  return q2, r2
+
+// ----- signed-overflow-on-guarded-add
+// run: o1
+// check: = iadd x
+// check: bool(false)
+// check: iadd-with-overflow
+local function narrow(x: i32) -> (i32, bool)
+block0():
+  ok: bool = icmp ltu x, i32(8)
+  br ok, block1(), block2()
+block1():
+  (sum: i32, flag: bool) = iadd-with-overflow x, i32(2147483640)
+  return sum, flag
+block2():
+  (sum2: i32, flag2: bool) = iadd-with-overflow x, i32(2147483640)
+  return sum2, flag2
